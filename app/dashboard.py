@@ -91,7 +91,7 @@ with tab2:
         """
         with st.spinner("Güncel trend verileri taranıyor ve kurgu planı hazırlanıyor..."):
             ai_res = gemini_client.models.generate_content(
-                model="gemini-3.8-flash,
+                model="gemini-3.8-flash",
                 contents=[system_prompt, user_query]
             )
             st.markdown(ai_res.text)
