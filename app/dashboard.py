@@ -9,8 +9,10 @@ st.set_page_config(page_title="TrendPulse AI | Kurgu & Trend Radar", layout="wid
 
 @st.cache_resource
 def init_clients():
-    sb: Client = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-    ai = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+    key = os.environ["SUPABASE_KEY"].strip()
+    sb: Client = create_client(url, key)
+    ai = genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip())
     return sb, ai
 
 supabase, gemini_client = init_clients()
