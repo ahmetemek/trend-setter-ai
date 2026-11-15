@@ -159,6 +159,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
             "profile": "👤 Rakip Hesap (@kullanici)",
             "query": "Aranacak Etiket veya Kullanıcı Adı",
             "niche": "Kaydedilecek Kategori Adı",
+            "niche_ph": "Otomatik: yazdığınız hashtag kullanılır",
             "limit": "Analiz Edilecek Video Sayısı",
             "save_db": "Sonuçları ana veritabanına (Supabase) kaydet",
             "btn": "🚀 Canlı Taramayı Başlat",
@@ -174,6 +175,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
             "profile": "👤 Competitor Account (@handle)",
             "query": "Target Hashtag or Username",
             "niche": "Category Label to Save",
+            "niche_ph": "Auto: uses your entered hashtag",
             "limit": "Videos to Analyze",
             "save_db": "Save results to main database (Supabase)",
             "btn": "🚀 Start Live Scan",
@@ -199,31 +201,37 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
     with col2:
         mode_choice = st.selectbox(t["mode"], ["hashtag", "profile"], format_func=lambda x: t["hashtag"] if x == "hashtag" else t["profile"], key="live_mode")
     with col3:
-        placeholder = "örn: yapayzeka veya fitness" if mode_choice == "hashtag" else "örn: alexhormozi"
+        placeholder = "örn: #yapayzeka veya fitness" if mode_choice == "hashtag" else "örn: alexhormozi"
         query = st.text_input(t["query"], placeholder=placeholder, key="live_query")
+
+    clean_query_label = query.strip()
+    st.session_state.setdefault("live_niche", "")
+    if st.session_state.get("_prev_live_query", "") != clean_query_label:
+        st.session_state["live_niche"] = clean_query_label
+        st.session_state["_prev_live_query"] = clean_query_label
 
     col4, col5 = st.columns([1.5, 1])
     with col4:
-        default_niche = query.strip().lstrip("#").lstrip("@").title() if query.strip() else "Özel Tarama"
-        niche_label = st.text_input(t["niche"], value=default_niche, key="live_niche")
+        niche_label = st.text_input(t["niche"], placeholder=t["niche_ph"], key="live_niche")
     with col5:
         limit = st.slider(t["limit"], min_value=2, max_value=6, value=3, key="live_limit")
 
     save_to_db = st.checkbox(t["save_db"], value=True, key="live_save_db")
 
     if st.button(t["btn"], type="primary", use_container_width=True, key="live_run_btn"):
-        if not query.strip():
+        if not clean_query_label:
             st.error(t["empty_q"])
             return
 
+        final_niche = niche_label.strip() or clean_query_label
         results = []
         saved_count = 0
 
         with st.status("Canlı tarama ve yapay zeka kurgu analizi çalışıyor...", expanded=True) as status:
-            st.write(f"📡 **{platform.upper()}** üzerinden `{query.strip()}` verileri çekiliyor (30-60 sn sürebilir)...")
+            st.write(f"📡 **{platform.upper()}** üzerinden `{clean_query_label}` verileri çekiliyor (30-60 sn sürebilir)...")
             try:
                 apify = ApifyClient(apify_token)
-                raw_videos = _scrape_live_targets(apify, platform, mode_choice, query, limit)
+                raw_videos = _scrape_live_targets(apify, platform, mode_choice, clean_query_label, limit)
             except Exception as e:
                 status.update(label="Veri çekme hatası", state="error")
                 st.error(f"Apify hatası: {e}")
@@ -258,7 +266,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
 
                 prompt = (
                     f"Viral kısa video kurgu yönetmeni olarak bu {platform.upper()} içeriğini analiz et:\n"
-                    f"- Kategori: {niche_label} | Süre: {v['duration']} sn | Müzik: {v['music']}\n"
+                    f"- Kategori: {final_niche} | Süre: {v['duration']} sn | Müzik: {v['music']}\n"
                     f"- Açıklama: {v['caption'][:500]}\n"
                     f"- İstatistikler: {v['views']:,} izlenme, {v['likes']:,} beğeni\n"
                     f"İlk 3 saniye kancasını, kurgu ritmini ve saniye saniye uygulanabilir montaj planını çıkar."
@@ -275,7 +283,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
 
                     record = {
                         "platform": v["platform"],
-                        "niche": niche_label.strip() or "Özel Tarama",
+                        "niche": final_niche,
                         "video_title": v["title"],
                         "views": v["views"],
                         "outlier_score": v["outlier_score"],
@@ -304,13 +312,13 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
                 st.cache_data.clear()
 
             status.update(
-                label=f"Tamamlandı! {len(results)} video analiz edildi ({saved_count} yeni kayıt veritabanına eklendi).",
+                label=f"Tamamlandı! {len(results)} video analiz edildi ({saved_count} yeni kayıt '{final_niche}' kategorisine eklendi).",
                 state="complete",
                 expanded=False,
             )
 
         if results:
-            st.success(f"**{len(results)}** video analiz edildi. Sol menüdeki kategori filtresinden **{niche_label}** etiketini seçerek tüm grafiklerde de görebilirsiniz.")
+            st.success(f"**{len(results)}** video analiz edildi. Sol menüdeki kategori filtresinden **{final_niche}** etiketini seçerek tüm grafiklerde de görebilirsiniz.")
             for item in results:
                 with st.expander(f"🔥 {item['video_title'][:75]} — {item['views']:,} İzlenme ({item['outlier_score']}x Çarpan)", expanded=True):
                     m1, m2, m3, m4 = st.columns(4)
