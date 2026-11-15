@@ -1,0 +1,29 @@
+name: TrendPulse AI Otomatik Veri Motoru
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'  # Her 6 saatte bir otomatik çalışır
+  workflow_dispatch:        # İstediğin an tek tıkla manuel tetikleme butonu ekler
+
+jobs:
+  scrape-and-analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu İndir
+        uses: actions/checkout@v4
+
+      - name: Python Kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bağımlılıkları Yükle
+        run: pip install apify-client google-genai supabase pydantic requests
+
+      - name: Trend Motorunu Çalıştır
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: python src/auto_worker.py
