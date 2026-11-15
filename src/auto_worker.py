@@ -13,7 +13,7 @@ from apify_client import ApifyClient
 def get_clean_env(name: str) -> str:
     val = os.environ.get(name, "").strip().strip('"').strip("'")
     if not val:
-        print(f"[KRİTİK HATA] '{name}' bulunamadı! GitHub Settings > Secrets > Actions > Repository secrets altına bu isimle ekleyin.")
+        print(f"[KRİTİK HATA] '{name}' bulunamadı! GitHub Settings > Secrets > Actions > Repository secrets altına ekleyin.")
         sys.exit(1)
     return val
 
@@ -38,7 +38,7 @@ class ViralBlueprint(BaseModel):
     summary_text: str = Field(description="Videonun neden viral olduğunu açıklayan kısa strateji")
 
 def analyze_with_fallback(client, contents):
-    for model_name in ["gemini-3.8-flash", "gemini-3.8-flash-lite"]:
+    for model_name in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(
@@ -52,9 +52,12 @@ def analyze_with_fallback(client, contents):
                 )
                 return json.loads(resp.text)
             except Exception as e:
-                if "503" in str(e) or "429" in str(e):
-                    time.sleep(4)
+                err_msg = str(e)
+                if "503" in err_msg or "429" in err_msg:
+                    time.sleep(5)
                     continue
+                if "404" in err_msg:
+                    break
                 raise e
     return None
 
@@ -63,12 +66,15 @@ def run_autonomous_worker():
     print(f"[1/3] Apify üzerinden #{hashtag} ({niche_label}) trendleri çekiliyor...")
 
     apify = ApifyClient(APIFY_TOKEN)
-    run = apify.actor("clockworks/free-tiktok-scraper").call(run_input={
-        "hashtags": [hashtag],
-        "resultsPerPage": 8,
-        "shouldDownloadVideos": False,
-        "shouldDownloadCovers": False
-    })
+    run = apify.actor("clockworks/free-tiktok-scraper").call(
+        run_input={
+            "hashtags": [hashtag],
+            "resultsPerPage": 8,
+            "shouldDownloadVideos": False,
+            "shouldDownloadCovers": False
+        },
+        timeout_secs=240
+    )
     items = list(apify.dataset(run.default_dataset_id).iterate_items())
     print(f"[2/3] {len(items)} video verisi alındı. Gemini & Supabase işleniyor...")
 
@@ -76,7 +82,7 @@ def run_autonomous_worker():
     supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
     added = 0
-    for idx, item in enumerate(items):
+    for idx, item in enumerate(items[:8]):
         views = item.get("playCount", 0)
         if views < 10000:
             continue
@@ -134,6 +140,7 @@ def run_autonomous_worker():
             }).execute()
             added += 1
             print(f"  [OK] {title[:42]}... ({views:,} izlenme)")
+            time.sleep(3)
         except Exception as e:
             print(f"  [ATLANDI] Kayıt {idx+1}: {str(e)[:80]}")
 
