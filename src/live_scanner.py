@@ -1,0 +1,319 @@
+import os
+import time
+import json
+import requests
+import streamlit as st
+from pydantic import BaseModel, Field
+from google import genai
+from google.genai import types
+from apify_client import ApifyClient
+
+
+def _get_secret(name: str) -> str:
+    try:
+        if name in st.secrets:
+            return str(st.secrets[name]).strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return os.environ.get(name, "").strip().strip('"').strip("'")
+
+
+class ViralBlueprint(BaseModel):
+    hook_type: str = Field(description="Maksimum 3 kelimelik kanca türü (Örn: Merak ve Şok)")
+    editing_style: str = Field(description="Genel kurgu ve anlatım stili")
+    estimated_cuts: int = Field(description="Video süresine ve ritmine göre tahmini sahne kesme sayısı")
+    first_3s_cuts: int = Field(description="İlk 3 saniyedeki tahmini kesme sayısı (1-4 arası)")
+    montage_blueprint: list[str] = Field(description="Saniye saniye kurgu dökümü ['0-3 sn: ...', '3-10 sn: ...']")
+    summary_text: str = Field(description="Videonun neden viral olduğunu açıklayan kısa strateji")
+
+
+def _analyze_video(client, contents):
+    for model_name in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+        for _ in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ViralBlueprint,
+                        temperature=0.25,
+                    ),
+                )
+                return json.loads(resp.text)
+            except Exception as e:
+                err = str(e)
+                if "503" in err or "429" in err:
+                    time.sleep(4)
+                    continue
+                if "404" in err:
+                    break
+                raise e
+    return None
+
+
+def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, query: str, limit: int) -> list[dict]:
+    clean_q = query.strip().lstrip("#").lstrip("@").strip()
+    normalized = []
+
+    if platform == "tiktok":
+        run_input = {
+            "resultsPerPage": limit,
+            "shouldDownloadVideos": False,
+            "shouldDownloadCovers": False,
+        }
+        if search_type == "hashtag":
+            run_input["hashtags"] = [clean_q]
+        else:
+            run_input["profiles"] = [clean_q]
+
+        run = apify.actor("clockworks/free-tiktok-scraper").call(run_input=run_input)
+        raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
+
+        for idx, item in enumerate(raw_items[:limit]):
+            views = int(item.get("playCount") or 0)
+            if views < 1000:
+                continue
+            followers = max(int((item.get("authorMeta") or {}).get("fans") or 1000), 1)
+            caption = item.get("text") or ""
+            normalized.append({
+                "platform": "tiktok",
+                "title": (caption or f"{query} TikTok #{idx+1}")[:120],
+                "caption": caption,
+                "views": views,
+                "likes": int(item.get("diggCount") or 0),
+                "saves": int(item.get("collectCount") or 0),
+                "outlier_score": round(views / followers, 2),
+                "duration": max(int((item.get("videoMeta") or {}).get("duration") or 15), 5),
+                "music": (item.get("musicMeta") or {}).get("musicName") or "Orijinal Ses",
+                "cover_url": (item.get("videoMeta") or {}).get("coverUrl"),
+                "url": item.get("webVideoUrl") or "",
+            })
+
+    else:  # instagram
+        if search_type == "hashtag":
+            actor_id = "apify/instagram-hashtag-scraper"
+            run_input = {"hashtags": [clean_q], "resultsType": "reels", "resultsLimit": limit * 3}
+        else:
+            actor_id = "apify/instagram-profile-scraper"
+            run_input = {"usernames": [clean_q], "resultsLimit": limit * 3}
+
+        run = apify.actor(actor_id).call(run_input=run_input)
+        raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
+
+        for idx, item in enumerate(raw_items):
+            is_video = (
+                item.get("type") in ("Video", "Reel")
+                or item.get("productType") == "clips"
+                or bool(item.get("videoUrl") or item.get("videoViewCount") or item.get("videoPlayCount"))
+            )
+            if not is_video:
+                continue
+
+            likes = max(int(item.get("likesCount") or 0), 0)
+            comments = max(int(item.get("commentsCount") or 0), 0)
+            raw_views = int(item.get("videoViewCount") or item.get("videoPlayCount") or 0)
+            views = raw_views if raw_views > 0 else (likes * 15 if likes > 0 else 15000)
+
+            caption = item.get("caption") or ""
+            duration = max(int(float(item.get("videoDuration") or 15)), 5)
+            music_info = item.get("musicInfo") or {}
+            music_name = music_info.get("song_name") or music_info.get("artist_name") or "Reels Trend Ses"
+
+            normalized.append({
+                "platform": "instagram",
+                "title": (caption or f"{query} Reels #{idx+1}")[:120],
+                "caption": caption,
+                "views": views,
+                "likes": likes,
+                "saves": comments,
+                "outlier_score": round(views / 2500, 2),
+                "duration": duration,
+                "music": music_name,
+                "cover_url": item.get("displayUrl"),
+                "url": item.get("url") or "",
+            })
+            if len(normalized) >= limit:
+                break
+
+    return normalized
+
+
+def render_live_search_tab(supabase, lang_code: str = "tr"):
+    labels = {
+        "tr": {
+            "header": "🔍 Canlı Niş & Rakip Trend Tarayıcı",
+            "sub": "İstediğiniz hashtag'i veya rakip hesabı girin; sistem anlık videoları çekip kurgu matematiğini çıkarsın.",
+            "platform": "Platform",
+            "mode": "Arama Türü",
+            "hashtag": "#️⃣ Hashtag / Niş",
+            "profile": "👤 Rakip Hesap (@kullanici)",
+            "query": "Aranacak Etiket veya Kullanıcı Adı",
+            "niche": "Kaydedilecek Kategori Adı",
+            "limit": "Analiz Edilecek Video Sayısı",
+            "save_db": "Sonuçları ana veritabanına (Supabase) kaydet",
+            "btn": "🚀 Canlı Taramayı Başlat",
+            "no_token": "Streamlit Secrets içinde `APIFY_TOKEN` tanımlı değil. App Settings > Secrets bölümüne `APIFY_TOKEN` anahtarını ekleyin.",
+            "empty_q": "Lütfen bir hashtag veya kullanıcı adı girin.",
+        },
+        "en": {
+            "header": "🔍 Live Niche & Competitor Scanner",
+            "sub": "Enter any hashtag or competitor handle to scrape viral videos and extract second-by-second editing blueprints.",
+            "platform": "Platform",
+            "mode": "Search Type",
+            "hashtag": "#️⃣ Hashtag / Niche",
+            "profile": "👤 Competitor Account (@handle)",
+            "query": "Target Hashtag or Username",
+            "niche": "Category Label to Save",
+            "limit": "Videos to Analyze",
+            "save_db": "Save results to main database (Supabase)",
+            "btn": "🚀 Start Live Scan",
+            "no_token": "`APIFY_TOKEN` is missing in Streamlit Secrets. Add `APIFY_TOKEN` under App Settings > Secrets.",
+            "empty_q": "Please enter a hashtag or username.",
+        },
+    }
+    t = labels.get(lang_code, labels["en"])
+
+    st.subheader(t["header"])
+    st.caption(t["sub"])
+
+    apify_token = _get_secret("APIFY_TOKEN")
+    gemini_key = _get_secret("GEMINI_API_KEY")
+
+    if not apify_token:
+        st.warning(t["no_token"])
+        return
+
+    col1, col2, col3 = st.columns([1, 1, 1.4])
+    with col1:
+        platform = st.selectbox(t["platform"], ["tiktok", "instagram"], format_func=lambda x: "TikTok" if x == "tiktok" else "Instagram Reels", key="live_plat")
+    with col2:
+        mode_choice = st.selectbox(t["mode"], ["hashtag", "profile"], format_func=lambda x: t["hashtag"] if x == "hashtag" else t["profile"], key="live_mode")
+    with col3:
+        placeholder = "örn: yapayzeka veya fitness" if mode_choice == "hashtag" else "örn: alexhormozi"
+        query = st.text_input(t["query"], placeholder=placeholder, key="live_query")
+
+    col4, col5 = st.columns([1.5, 1])
+    with col4:
+        default_niche = query.strip().lstrip("#").lstrip("@").title() if query.strip() else "Özel Tarama"
+        niche_label = st.text_input(t["niche"], value=default_niche, key="live_niche")
+    with col5:
+        limit = st.slider(t["limit"], min_value=2, max_value=6, value=3, key="live_limit")
+
+    save_to_db = st.checkbox(t["save_db"], value=True, key="live_save_db")
+
+    if st.button(t["btn"], type="primary", use_container_width=True, key="live_run_btn"):
+        if not query.strip():
+            st.error(t["empty_q"])
+            return
+
+        results = []
+        saved_count = 0
+
+        with st.status("Canlı tarama ve yapay zeka kurgu analizi çalışıyor...", expanded=True) as status:
+            st.write(f"📡 **{platform.upper()}** üzerinden `{query.strip()}` verileri çekiliyor (30-60 sn sürebilir)...")
+            try:
+                apify = ApifyClient(apify_token)
+                raw_videos = _scrape_live_targets(apify, platform, mode_choice, query, limit)
+            except Exception as e:
+                status.update(label="Veri çekme hatası", state="error")
+                st.error(f"Apify hatası: {e}")
+                return
+
+            if not raw_videos:
+                status.update(label="Uygun video bulunamadı", state="error")
+                st.warning("Bu arama için yeterli etkileşime sahip video bulunamadı. Farklı bir etiket veya hesap deneyin.")
+                return
+
+            st.write(f"✅ **{len(raw_videos)}** video bulundu. Gemini ile saniye saniye kurgu reçetesi çıkarılıyor...")
+            client = genai.Client(api_key=gemini_key)
+
+            existing_titles = set()
+            if save_to_db and supabase is not None:
+                try:
+                    res = supabase.table("trend_videos").select("video_title").execute()
+                    existing_titles = {r["video_title"].strip().lower() for r in (res.data or []) if r.get("video_title")}
+                except Exception:
+                    pass
+
+            for idx, v in enumerate(raw_videos):
+                st.write(f"🎬 Video {idx+1}/{len(raw_videos)} analiz ediliyor: *{v['title'][:50]}...*")
+                contents = []
+                if v["cover_url"]:
+                    try:
+                        img_r = requests.get(v["cover_url"], timeout=6)
+                        if img_r.status_code == 200:
+                            contents.append(types.Part.from_bytes(data=img_r.content, mime_type="image/jpeg"))
+                    except Exception:
+                        pass
+
+                prompt = (
+                    f"Viral kısa video kurgu yönetmeni olarak bu {platform.upper()} içeriğini analiz et:\n"
+                    f"- Kategori: {niche_label} | Süre: {v['duration']} sn | Müzik: {v['music']}\n"
+                    f"- Açıklama: {v['caption'][:500]}\n"
+                    f"- İstatistikler: {v['views']:,} izlenme, {v['likes']:,} beğeni\n"
+                    f"İlk 3 saniye kancasını, kurgu ritmini ve saniye saniye uygulanabilir montaj planını çıkar."
+                )
+                contents.append(prompt)
+
+                try:
+                    ai_data = _analyze_video(client, contents)
+                    if not ai_data:
+                        continue
+
+                    total_cuts = max(ai_data["estimated_cuts"], 2)
+                    avg_scene = round(v["duration"] / total_cuts, 2)
+
+                    record = {
+                        "platform": v["platform"],
+                        "niche": niche_label.strip() or "Özel Tarama",
+                        "video_title": v["title"],
+                        "views": v["views"],
+                        "outlier_score": v["outlier_score"],
+                        "total_cuts": total_cuts,
+                        "avg_scene_duration": avg_scene,
+                        "first_3s_cuts": ai_data["first_3s_cuts"],
+                        "hook_type": ai_data["hook_type"],
+                        "editing_style": ai_data["editing_style"],
+                        "montage_blueprint": ai_data["montage_blueprint"],
+                        "summary_text": ai_data["summary_text"],
+                    }
+                    results.append({**record, "url": v["url"], "duration": v["duration"]})
+
+                    if save_to_db and supabase is not None:
+                        title_key = record["video_title"].strip().lower()
+                        if title_key not in existing_titles:
+                            supabase.table("trend_videos").insert(record).execute()
+                            existing_titles.add(title_key)
+                            saved_count += 1
+
+                    time.sleep(2)
+                except Exception as e:
+                    st.write(f"⚠️ Kayıt {idx+1} atlandı: {str(e)[:80]}")
+
+            if saved_count > 0:
+                st.cache_data.clear()
+
+            status.update(
+                label=f"Tamamlandı! {len(results)} video analiz edildi ({saved_count} yeni kayıt veritabanına eklendi).",
+                state="complete",
+                expanded=False,
+            )
+
+        if results:
+            st.success(f"**{len(results)}** video analiz edildi. Sol menüdeki kategori filtresinden **{niche_label}** etiketini seçerek tüm grafiklerde de görebilirsiniz.")
+            for item in results:
+                with st.expander(f"🔥 {item['video_title'][:75]} — {item['views']:,} İzlenme ({item['outlier_score']}x Çarpan)", expanded=True):
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Kanca Türü", item["hook_type"])
+                    m2.metric("Toplam Kesme", f"{item['total_cuts']} kesme")
+                    m3.metric("İlk 3 Sn Kesme", f"{item['first_3s_cuts']} kesme")
+                    m4.metric("Ort. Sahne Süresi", f"{item['avg_scene_duration']} sn")
+
+                    st.markdown(f"**Kurgu Stili:** {item['editing_style']}")
+                    st.markdown(f"**Viralite Özeti:** {item['summary_text']}")
+                    st.markdown("**Saniye Saniye Montaj Reçetesi:**")
+                    for step in item["montage_blueprint"]:
+                        st.markdown(f"- {step}")
+                    if item.get("url"):
+                        st.markdown(f"[🔗 Orijinal Videoyu Aç]({item['url']})")
