@@ -4,5 +4,3 @@ plotly
 supabase
 google-genai
 pydantic
-opencv-python-headless
-scenedetect
