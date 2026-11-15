@@ -6,8 +6,6 @@ import pandas as pd
 import plotly.express as px
 from supabase import create_client, Client
 from google import genai
-from scenedetect import open_video, SceneManager
-from scenedetect.detectors import ContentDetector
 
 # 1. Sayfa Yapılandırması
 st.set_page_config(page_title="TrendPulse AI", page_icon="⚡", layout="wide", initial_sidebar_state="expanded")
@@ -50,11 +48,7 @@ TRANSLATIONS = {
         "audit_desc": "Kendi dikey videonu (MP4/MOV) yükle; yapay zeka ilk 3 saniye kancanı, kesme hızını ve viralite potansiyelini puanlasın.",
         "audit_upload": "Videonu Seç (Maks. 50 MB)",
         "audit_btn": "🚀 Videomu Şimdi Analiz Et",
-        "audit_spin": "Sahne kesmeleri ölçülüyor ve Gemini kurgu yönetmeni videonu izliyor...",
-        "audit_dur": "Video Süresi",
-        "audit_cuts": "Toplam Kesme",
-        "audit_pace": "Ort. Sahne Süresi",
-        "audit_3s": "İlk 3 Sn Kesmesi",
+        "audit_spin": "Gemini kurgu yönetmeni videonu izliyor ve saniye saniye analiz ediyor...",
         "ai_prompt_lang": "Yanıtı tamamen Türkçe olarak yaz."
     },
     "English": {
@@ -93,11 +87,7 @@ TRANSLATIONS = {
         "audit_desc": "Upload your vertical video (MP4/MOV); AI will score your first 3-second hook, pacing speed, and virality potential.",
         "audit_upload": "Choose Your Video (Max 50 MB)",
         "audit_btn": "🚀 Analyze My Video Now",
-        "audit_spin": "Detecting scene cuts and analyzing hook retention...",
-        "audit_dur": "Duration",
-        "audit_cuts": "Total Cuts",
-        "audit_pace": "Avg. Scene Length",
-        "audit_3s": "First 3s Cuts",
+        "audit_spin": "Watching your video and analyzing hook retention...",
         "ai_prompt_lang": "Write the entire response in English."
     },
     "العربية": {
@@ -136,11 +126,7 @@ TRANSLATIONS = {
         "audit_desc": "ارفع الفيديو الخاص بك (MP4/MOV) ليقوم الذكاء الاصطناعي بتقييم خطاف أول 3 ثوانٍ وسرعة المونتاج.",
         "audit_upload": "اختر الفيديو (الحد الأقصى 50 ميجابايت)",
         "audit_btn": "🚀 تحليل الفيديو الآن",
-        "audit_spin": "جاري قياس القطعات وتحليل الفيديو...",
-        "audit_dur": "مدة الفيديو",
-        "audit_cuts": "إجمالي القطعات",
-        "audit_pace": "متوسط مدة المشهد",
-        "audit_3s": "قطعات أول 3 ثوانٍ",
+        "audit_spin": "جاري مشاهدة الفيديو وتحليل سرعة المونتاج...",
         "ai_prompt_lang": "اكتب الإجابة بالكامل باللغة العربية الفصحى."
     },
     "हिन्दी": {
@@ -179,11 +165,7 @@ TRANSLATIONS = {
         "audit_desc": "अपना वीडियो (MP4/MOV) अपलोड करें; AI आपके पहले 3 सेकंड के हुक और एडिटिंग स्पीड को स्कोर करेगा।",
         "audit_upload": "अपना वीडियो चुनें (अधिकतम 50 MB)",
         "audit_btn": "🚀 मेरा वीडियो अभी एनालाइज़ करें",
-        "audit_spin": "सीन कट्स मापे जा रहे हैं और वीडियो का विश्लेषण हो रहा है...",
-        "audit_dur": "अवधि",
-        "audit_cuts": "कुल कट्स",
-        "audit_pace": "औसत सीन लंबाई",
-        "audit_3s": "पहले 3 सेकंड के कट्स",
+        "audit_spin": "वीडियो देखा जा रहा है और विश्लेषण हो रहा है...",
         "ai_prompt_lang": "पूरा उत्तर स्पष्ट और सरल हिंदी में लिखें।"
     }
 }
@@ -246,7 +228,7 @@ col4.metric(t["m_duration"], f"{filtered_df['avg_scene_duration'].mean():.2f} sn
 
 st.divider()
 
-# 7. Sekmeli Ferah Yapı (4 Sekme: Grafikler, Reçeteler, AI Asistan, Canlı Video Denetimi)
+# 7. Sekmeli Ferah Yapı
 tab1, tab2, tab3, tab4 = st.tabs([t["tab_charts"], t["tab_blueprints"], t["tab_ai"], t["tab_audit"]])
 
 with tab1:
@@ -335,25 +317,6 @@ with tab4:
                         tmp.write(uploaded_vid.read())
                         tmp_path = tmp.name
                     try:
-                        # 1. PySceneDetect ile teknik kurgu hızını ölç
-                        video = open_video(tmp_path)
-                        scene_manager = SceneManager()
-                        scene_manager.add_detector(ContentDetector(threshold=27.0))
-                        scene_manager.detect_scenes(video)
-                        scene_list = scene_manager.get_scene_list()
-
-                        dur = video.duration.seconds
-                        cuts = len(scene_list)
-                        avg_dur = round(dur / max(cuts, 1), 2)
-                        cuts_3s = sum(1 for s in scene_list if s[0].seconds <= 3.0)
-
-                        a1, a2, a3, a4 = st.columns(4)
-                        a1.metric(t["audit_dur"], f"{dur:.1f} sn")
-                        a2.metric(t["audit_cuts"], cuts)
-                        a3.metric(t["audit_pace"], f"{avg_dur} sn")
-                        a4.metric(t["audit_3s"], cuts_3s)
-
-                        # 2. Gemini 3.8 Flash ile videoyu izleyip kurgu eleştirisi yap
                         client = genai.Client(api_key=GEMINI_API_KEY)
                         g_file = client.files.upload(file=tmp_path)
                         while g_file.state.name == "PROCESSING":
@@ -362,11 +325,10 @@ with tab4:
 
                         avg_viral_pace = filtered_df["avg_scene_duration"].mean()
                         audit_prompt = (
-                            f"Act as an elite viral short-form video editor. Audit this uploaded video. "
-                            f"Technical metrics: Duration={dur:.1f}s, Total Cuts={cuts}, Avg Scene Duration={avg_dur}s, First 3s Cuts={cuts_3s}. "
-                            f"Benchmark viral avg scene duration in database: {avg_viral_pace:.2f}s. "
-                            f"Give: 1) Virality Score out of 100, 2) First 3-second hook critique, "
-                            f"3) Exact timestamps where the user should add cuts, zooms, or B-roll to boost retention. "
+                            f"Act as an elite viral short-form video editor. Watch and audit this uploaded video. "
+                            f"Compare its pacing against our viral database average scene duration ({avg_viral_pace:.2f}s). "
+                            f"Provide: 1) Estimated Cut Count & Avg Scene Duration, 2) Virality Score out of 100, "
+                            f"3) First 3-second hook critique, and 4) Exact timestamps where the creator should add cuts, zooms, or B-roll. "
                             f"{t['ai_prompt_lang']}"
                         )
                         audit_resp = client.models.generate_content(
