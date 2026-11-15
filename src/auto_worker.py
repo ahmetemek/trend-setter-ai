@@ -38,7 +38,7 @@ class ViralBlueprint(BaseModel):
     summary_text: str = Field(description="Videonun neden viral olduğunu açıklayan kısa strateji")
 
 def analyze_with_fallback(client, contents):
-    for model_name in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+    for model_name in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(
@@ -66,15 +66,12 @@ def run_autonomous_worker():
     print(f"[1/3] Apify üzerinden #{hashtag} ({niche_label}) trendleri çekiliyor...")
 
     apify = ApifyClient(APIFY_TOKEN)
-    run = apify.actor("clockworks/free-tiktok-scraper").call(
-        run_input={
-            "hashtags": [hashtag],
-            "resultsPerPage": 8,
-            "shouldDownloadVideos": False,
-            "shouldDownloadCovers": False
-        },
-        timeout_secs=240
-    )
+    run = apify.actor("clockworks/free-tiktok-scraper").call(run_input={
+        "hashtags": [hashtag],
+        "resultsPerPage": 8,
+        "shouldDownloadVideos": False,
+        "shouldDownloadCovers": False
+    })
     items = list(apify.dataset(run.default_dataset_id).iterate_items())
     print(f"[2/3] {len(items)} video verisi alındı. Gemini & Supabase işleniyor...")
 
