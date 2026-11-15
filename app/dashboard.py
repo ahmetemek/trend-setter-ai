@@ -183,8 +183,83 @@ TRANSLATIONS = {
         "audit_spin": "वीडियो देखा जा रहा है और विश्लेषण हो रहा है...",
         "busy_err": "AI सर्वर पर अभी अधिक लोड है, कृपया 5 सेकंड बाद पुनः प्रयास करें।",
         "ai_prompt_lang": "पूरा उत्तर स्पष्ट और सरल हिंदी में लिखें।"
-        }
     }
+}
+
+
+def translate_hook_type(raw_hook: str, lang_code: str = "tr") -> str:
+    h = str(raw_hook or "").lower()
+
+    if any(k in h for k in ["şok", "ters köşe", "absürt", "tezat", "shock", "twist"]):
+        key = "shock"
+    elif any(k in h for k in ["merak", "gizem", "sır", "curiosity", "mystery"]):
+        key = "curiosity"
+    elif any(k in h for k in ["gelir", "finans", "kanıt", "vaad", "tasarruf", "fırsat", "para", "income", "proof"]):
+        key = "proof"
+    elif any(k in h for k in ["duygusal", "yüzleşme", "başarı", "ilham", "umut", "hikaye", "emotion", "story"]):
+        key = "emotion"
+    elif any(k in h for k in ["sert", "meydan", "kışkırtıcı", "emir", "çatışma", "hata", "challenge", "truth"]):
+        key = "challenge"
+    elif any(k in h for k in ["kıyas", "sıralama", "liste", "karşılaştır", "compar", "list"]):
+        key = "comparison"
+    elif any(k in h for k in ["mizah", "şaka", "komik", "skeç", "humor", "funny"]):
+        key = "humor"
+    else:
+        key = "general"
+
+    translations = {
+        "shock": {
+            "tr": "Şok & Ters Köşe",
+            "en": "Shock & Plot Twist",
+            "ar": "صدمة ومفاجأة",
+            "hi": "शॉक और ट्विस्ट",
+        },
+        "curiosity": {
+            "tr": "Merak & Gizem",
+            "en": "Curiosity & Mystery",
+            "ar": "الفضول والغموض",
+            "hi": "जिज्ञासा और रहस्य",
+        },
+        "proof": {
+            "tr": "Gelir & Somut Kanıt",
+            "en": "Income & Proof",
+            "ar": "إثبات الدخل والنتائج",
+            "hi": "आय और ठोस प्रमाण",
+        },
+        "emotion": {
+            "tr": "Duygusal & İlham",
+            "en": "Emotional & Story",
+            "ar": "عاطفي وإلهام",
+            "hi": "भावनात्मक कहानी",
+        },
+        "challenge": {
+            "tr": "Sert Gerçek & Meydan Okuma",
+            "en": "Harsh Truth & Challenge",
+            "ar": "حقيقة صادمة وتحدي",
+            "hi": "कड़वा सच और चुनौती",
+        },
+        "comparison": {
+            "tr": "Kıyaslama & Liste",
+            "en": "Comparison & List",
+            "ar": "مقارنة وقائمة",
+            "hi": "तुलना और सूची",
+        },
+        "humor": {
+            "tr": "Mizah & Skeç",
+            "en": "Humor & Skit",
+            "ar": "فكاهة وتمثيل",
+            "hi": "हास्य और स्किट",
+        },
+        "general": {
+            "tr": "Doğrudan Değer & İpucu",
+            "en": "Direct Value & Tip",
+            "ar": "قيمة مباشرة ونصيحة",
+            "hi": "सीधा मूल्य और टिप",
+        },
+    }
+    return translations[key].get(lang_code, translations[key]["en"])
+
+
 # 3. Yan Menü
 with st.sidebar:
     selected_lang = st.selectbox("🌐 Dil / Language / اللغة / भाषा", list(TRANSLATIONS.keys()), index=0)
@@ -215,6 +290,7 @@ GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY
 
 supabase: Client | None = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 
+
 def generate_safe_ai(client, contents):
     """503/429 yoğunluk veya 404 model hatasında otomatik yedek modele geçen dayanıklı AI çağrısı"""
     models_to_try = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
@@ -230,12 +306,14 @@ def generate_safe_ai(client, contents):
                 time.sleep(2)
     raise last_err
 
+
 @st.cache_data(ttl=60)
 def load_data():
     if supabase is None:
         return pd.DataFrame()
     response = supabase.table("trend_videos").select("*").order("created_at", desc=True).execute()
     return pd.DataFrame(response.data)
+
 
 df = load_data()
 
@@ -249,6 +327,8 @@ platforms = st.sidebar.multiselect(t["platform"], options=df["platform"].unique(
 niches = st.sidebar.multiselect(t["niche"], options=df["niche"].unique(), default=df["niche"].unique())
 
 filtered_df = df[(df["platform"].isin(platforms)) & (df["niche"].isin(niches))].copy()
+filtered_df["localized_hook"] = filtered_df["hook_type"].apply(lambda x: translate_hook_type(x, t["code"]))
+filtered_df["platform_label"] = filtered_df["platform"].astype(str).str.capitalize()
 
 # 6. Üst KPI Kartları
 col1, col2, col3, col4 = st.columns(4)
@@ -277,28 +357,76 @@ with tab1:
             x="avg_scene_duration",
             y="outlier_score",
             size="views",
-            color="platform",
-            hover_data=["video_title", "hook_type", "total_cuts"],
-            labels={"avg_scene_duration": t["x_duration"], "outlier_score": t["y_outlier"]}
+            color="platform_label",
+            hover_name="video_title",
+            hover_data={
+                "localized_hook": True,
+                "total_cuts": True,
+                "views": ":,",
+                "outlier_score": ":.1f",
+                "avg_scene_duration": ":.2f",
+                "platform_label": False,
+            },
+            log_y=True,
+            size_max=34,
+            color_discrete_map={
+                "Tiktok": "#00F2FE",
+                "Instagram": "#FF2A85",
+            },
+            labels={
+                "avg_scene_duration": t["x_duration"],
+                "outlier_score": t["y_outlier"],
+                "platform_label": t["platform"],
+                "localized_hook": t["y_hook"],
+                "total_cuts": t["cuts"],
+                "views": t["views"],
+            },
         )
-        fig_pace.update_layout(margin=dict(l=10, r=10, t=20, b=10), height=380)
+        fig_pace.update_traces(
+            marker=dict(
+                sizemin=9,
+                opacity=0.88,
+                line=dict(width=1.2, color="rgba(255,255,255,0.65)"),
+            )
+        )
+        fig_pace.update_layout(
+            margin=dict(l=10, r=10, t=20, b=10),
+            height=400,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, title=""),
+            xaxis=dict(gridcolor="rgba(255,255,255,0.08)", zeroline=False),
+            yaxis=dict(gridcolor="rgba(255,255,255,0.08)", zeroline=False),
+        )
         st.plotly_chart(fig_pace, use_container_width=True)
 
     with c2:
         st.subheader(t["chart2_title"])
-        filtered_df["short_hook"] = filtered_df["hook_type"].apply(
-            lambda x: (x[:26] + "...") if isinstance(x, str) and len(x) > 26 else str(x)
+        hook_counts = (
+            filtered_df["localized_hook"]
+            .value_counts()
+            .head(8)
+            .reset_index()
         )
-        hook_counts = filtered_df.groupby(["short_hook", "hook_type"]).size().reset_index(name="count")
+        hook_counts.columns = ["hook", "count"]
+        hook_counts = hook_counts.sort_values("count", ascending=True)
+
         fig_hooks = px.bar(
             hook_counts,
             x="count",
-            y="short_hook",
+            y="hook",
             orientation="h",
-            hover_data={"short_hook": False, "hook_type": True, "count": True},
-            labels={"count": t["x_count"], "short_hook": t["y_hook"]}
+            text="count",
+            color="count",
+            color_continuous_scale=["#3B82F6", "#00F2FE"],
+            labels={"count": t["x_count"], "hook": ""},
         )
-        fig_hooks.update_layout(margin=dict(l=10, r=10, t=20, b=10), height=380)
+        fig_hooks.update_traces(textposition="outside", cliponaxis=False)
+        fig_hooks.update_layout(
+            margin=dict(l=10, r=35, t=20, b=10),
+            height=400,
+            coloraxis_showscale=False,
+            xaxis=dict(dtick=1, gridcolor="rgba(255,255,255,0.08)", zeroline=False),
+            yaxis=dict(automargin=True),
+        )
         st.plotly_chart(fig_hooks, use_container_width=True)
 
 with tab2:
@@ -307,7 +435,7 @@ with tab2:
             m1, m2, m3 = st.columns(3)
             m1.write(f"**{t['views']}:** {row['views']:,}")
             m2.write(f"**{t['style']}:** {row['editing_style']}")
-            m3.write(f"**{t['hook']}:** {row['hook_type']}")
+            m3.write(f"**{t['hook']}:** {row['localized_hook']}")
             st.info(f"**{t['strategy']}:** {row['summary_text']}")
             if isinstance(row["montage_blueprint"], list):
                 for step in row["montage_blueprint"]:
@@ -326,7 +454,7 @@ with tab3:
             with st.spinner(t["ai_spin"]):
                 try:
                     top_patterns = "\n".join(
-                        f"- Hook: {r['hook_type']} | Cuts: {r['total_cuts']} | Strategy: {r['summary_text']}"
+                        f"- Hook: {r['localized_hook']} | Cuts: {r['total_cuts']} | Strategy: {r['summary_text']}"
                         for _, r in filtered_df.head(5).iterrows()
                     )
                     client = genai.Client(api_key=GEMINI_API_KEY)
