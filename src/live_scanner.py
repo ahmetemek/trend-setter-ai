@@ -11,10 +11,19 @@ from apify_client import ApifyClient
 
 def _get_secret(name: str) -> str:
     try:
-        if name in st.secrets:
-            return str(st.secrets[name]).strip().strip('"').strip("'")
+        val = st.secrets.get(name, "")
+        if val:
+            return str(val).strip().strip('"').strip("'")
     except Exception:
         pass
+
+    try:
+        for section in st.secrets.values():
+            if hasattr(section, "get") and section.get(name):
+                return str(section.get(name)).strip().strip('"').strip("'")
+    except Exception:
+        pass
+
     return os.environ.get(name, "").strip().strip('"').strip("'")
 
 
@@ -90,7 +99,7 @@ def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, qu
                 "url": item.get("webVideoUrl") or "",
             })
 
-    else:  # instagram
+    else:
         if search_type == "hashtag":
             actor_id = "apify/instagram-hashtag-scraper"
             run_input = {"hashtags": [clean_q], "resultsType": "reels", "resultsLimit": limit * 3}
@@ -153,7 +162,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
             "limit": "Analiz Edilecek Video Sayısı",
             "save_db": "Sonuçları ana veritabanına (Supabase) kaydet",
             "btn": "🚀 Canlı Taramayı Başlat",
-            "no_token": "Streamlit Secrets içinde `APIFY_TOKEN` tanımlı değil. App Settings > Secrets bölümüne `APIFY_TOKEN` anahtarını ekleyin.",
+            "no_token": "Streamlit Secrets içinde `APIFY_TOKEN` okunamadı. Secrets kutusunda `APIFY_TOKEN = \"apify_api_...\"` formatında kayıtlı olduğundan emin olun.",
             "empty_q": "Lütfen bir hashtag veya kullanıcı adı girin.",
         },
         "en": {
@@ -168,7 +177,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
             "limit": "Videos to Analyze",
             "save_db": "Save results to main database (Supabase)",
             "btn": "🚀 Start Live Scan",
-            "no_token": "`APIFY_TOKEN` is missing in Streamlit Secrets. Add `APIFY_TOKEN` under App Settings > Secrets.",
+            "no_token": "`APIFY_TOKEN` could not be read from Streamlit Secrets. Ensure it is formatted as `APIFY_TOKEN = \"apify_api_...\"`.",
             "empty_q": "Please enter a hashtag or username.",
         },
     }
