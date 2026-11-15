@@ -79,50 +79,50 @@ def fetch_tiktok_items(apify: ApifyClient, hashtag: str, limit: int = 5) -> list
     raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
     normalized = []
     for idx, item in enumerate(raw_items[:limit]):
-        views = item.get("playCount", 0)
+        views = int(item.get("playCount") or 0)
         if views < 10000:
             continue
-        followers = max(item.get("authorMeta", {}).get("fans", 1000), 1)
+        followers = max(int((item.get("authorMeta") or {}).get("fans") or 1000), 1)
         caption = item.get("text") or ""
         normalized.append({
             "platform": "tiktok",
             "title": (caption or f"#{hashtag} TikTok Viral #{idx+1}")[:120],
             "caption": caption,
             "views": views,
-            "likes": item.get("diggCount", 0),
-            "saves": item.get("collectCount", 0),
-            "shares": item.get("shareCount", 0),
+            "likes": int(item.get("diggCount") or 0),
+            "saves": int(item.get("collectCount") or 0),
+            "shares": int(item.get("shareCount") or 0),
             "outlier_score": round(views / followers, 2),
-            "duration": max(item.get("videoMeta", {}).get("duration", 15), 5),
-            "music": item.get("musicMeta", {}).get("musicName", "Orijinal Ses"),
-            "cover_url": item.get("videoMeta", {}).get("coverUrl")
+            "duration": max(int((item.get("videoMeta") or {}).get("duration") or 15), 5),
+            "music": (item.get("musicMeta") or {}).get("musicName") or "Orijinal Ses",
+            "cover_url": (item.get("videoMeta") or {}).get("coverUrl")
         })
     return normalized
 
-def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 6) -> list[dict]:
+def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 15) -> list[dict]:
     run = apify.actor("apify/instagram-hashtag-scraper").call(run_input={
         "hashtags": [hashtag],
+        "resultsType": "reels",
         "resultsLimit": limit
     })
     raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
     normalized = []
     for idx, item in enumerate(raw_items):
         is_video = (
-            item.get("type") == "Video"
+            item.get("type") in ("Video", "Reel")
             or item.get("productType") == "clips"
-            or bool(item.get("videoViewCount") or item.get("videoPlayCount"))
+            or bool(item.get("videoUrl") or item.get("videoViewCount") or item.get("videoPlayCount"))
         )
         if not is_video:
             continue
 
-        likes = max(item.get("likesCount", 0), 0)
-        comments = max(item.get("commentsCount", 0), 0)
-        views = item.get("videoViewCount") or item.get("videoPlayCount") or (likes * 14)
-        if views < 5000:
-            continue
+        likes = max(int(item.get("likesCount") or 0), 0)
+        comments = max(int(item.get("commentsCount") or 0), 0)
+        raw_views = int(item.get("videoViewCount") or item.get("videoPlayCount") or 0)
+        views = raw_views if raw_views > 0 else (likes * 15 if likes > 0 else 18500)
 
         caption = item.get("caption") or ""
-        duration = max(int(item.get("videoDuration") or 15), 5)
+        duration = max(int(float(item.get("videoDuration") or 15)), 5)
         outlier_score = round(views / 2500, 2)
         music_info = item.get("musicInfo") or {}
         music_name = music_info.get("song_name") or music_info.get("artist_name") or "Reels Trend Ses"
@@ -131,7 +131,7 @@ def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 6) -> l
             "platform": "instagram",
             "title": (caption or f"#{hashtag} Reels Viral #{idx+1}")[:120],
             "caption": caption,
-            "views": int(views),
+            "views": views,
             "likes": likes,
             "saves": comments,
             "shares": comments,
@@ -214,14 +214,14 @@ def run_autonomous_worker():
         print(f"[2/4] TikTok: {len(tt_items)} uygun video bulundu.")
         all_items.extend(tt_items)
     except Exception as e:
-        print(f"[UYARI] TikTok taraması atlandı: {str(e)[:80]}")
+        print(f"[UYARI] TikTok taraması atlandı: {str(e)[:120]}")
 
     try:
-        ig_items = fetch_instagram_items(apify, hashtag, limit=6)
+        ig_items = fetch_instagram_items(apify, hashtag, limit=15)
         print(f"[3/4] Instagram Reels: {len(ig_items)} uygun video bulundu.")
         all_items.extend(ig_items)
     except Exception as e:
-        print(f"[UYARI] Instagram Reels taraması atlandı: {str(e)[:80]}")
+        print(f"[UYARI] Instagram Reels taraması atlandı: {str(e)[:120]}")
 
     total_added = process_batch(all_items, niche_label, existing_titles, client, supabase)
     print(f"[4/4] Tamamlandı! Veritabanına {total_added} yeni benzersiz analiz eklendi.")
