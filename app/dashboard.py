@@ -49,6 +49,7 @@ TRANSLATIONS = {
         "audit_upload": "Videonu Seç (Maks. 50 MB)",
         "audit_btn": "🚀 Videomu Şimdi Analiz Et",
         "audit_spin": "Gemini kurgu yönetmeni videonu izliyor ve saniye saniye analiz ediyor...",
+        "busy_err": "AI sunucularında şu an anlık yoğunluk var, lütfen 5 saniye sonra tekrar tıklayın.",
         "ai_prompt_lang": "Yanıtı tamamen Türkçe olarak yaz."
     },
     "English": {
@@ -88,6 +89,7 @@ TRANSLATIONS = {
         "audit_upload": "Choose Your Video (Max 50 MB)",
         "audit_btn": "🚀 Analyze My Video Now",
         "audit_spin": "Watching your video and analyzing hook retention...",
+        "busy_err": "AI servers are experiencing a temporary traffic spike. Please click again in 5 seconds.",
         "ai_prompt_lang": "Write the entire response in English."
     },
     "العربية": {
@@ -127,6 +129,7 @@ TRANSLATIONS = {
         "audit_upload": "اختر الفيديو (الحد الأقصى 50 ميجابايت)",
         "audit_btn": "🚀 تحليل الفيديو الآن",
         "audit_spin": "جاري مشاهدة الفيديو وتحليل سرعة المونتاج...",
+        "busy_err": "خوادم الذكاء الاصطناعي مزدحمة حالياً، يرجى المحاولة مرة أخرى بعد 5 ثوانٍ.",
         "ai_prompt_lang": "اكتب الإجابة بالكامل باللغة العربية الفصحى."
     },
     "हिन्दी": {
@@ -166,11 +169,12 @@ TRANSLATIONS = {
         "audit_upload": "अपना वीडियो चुनें (अधिकतम 50 MB)",
         "audit_btn": "🚀 मेरा वीडियो अभी एनालाइज़ करें",
         "audit_spin": "वीडियो देखा जा रहा है और विश्लेषण हो रहा है...",
+        "busy_err": "AI सर्वर पर अभी अधिक लोड है, कृपया 5 सेकंड बाद पुनः प्रयास करें।",
         "ai_prompt_lang": "पूरा उत्तर स्पष्ट और सरल हिंदी में लिखें।"
     }
 }
 
-# 3. Yan Menü (Dil Seçici ve Kompakt Genişlik Ayarı)
+# 3. Yan Menü
 with st.sidebar:
     selected_lang = st.selectbox("🌐 Dil / Language / اللغة / भाषा", list(TRANSLATIONS.keys()), index=0)
     t = TRANSLATIONS[selected_lang]
@@ -193,10 +197,23 @@ st.markdown(f"""
 st.title(t["title"])
 st.caption(t["subtitle"])
 
-# 4. Supabase Bağlantısı
+# 4. Supabase & Gemini Bağlantısı
 SUPABASE_URL = st.secrets.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", os.environ.get("SUPABASE_KEY", "")).strip()
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", "")).strip()
+
+def generate_safe_ai(client, contents):
+    """503 yoğunluk hatasında otomatik yedek modele geçen dayanıklı AI çağrısı"""
+    models_to_try = ["gemini-3.8-flash", "gemini-3.8-flash-lite"]
+    last_err = None
+    for m in models_to_try:
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(model=m, contents=contents)
+            except Exception as e:
+                last_err = e
+                time.sleep(2)
+    raise last_err
 
 @st.cache_data(ttl=60)
 def load_data():
@@ -228,7 +245,7 @@ col4.metric(t["m_duration"], f"{filtered_df['avg_scene_duration'].mean():.2f} sn
 
 st.divider()
 
-# 7. Sekmeli Ferah Yapı
+# 7. Sekmeli Yapı
 tab1, tab2, tab3, tab4 = st.tabs([t["tab_charts"], t["tab_blueprints"], t["tab_ai"], t["tab_audit"]])
 
 with tab1:
@@ -287,21 +304,21 @@ with tab3:
             st.error("GEMINI_API_KEY eksik.")
         else:
             with st.spinner(t["ai_spin"]):
-                top_patterns = "\n".join(
-                    f"- Hook: {r['hook_type']} | Cuts: {r['total_cuts']} | Strategy: {r['summary_text']}"
-                    for _, r in filtered_df.head(5).iterrows()
-                )
-                client = genai.Client(api_key=GEMINI_API_KEY)
-                prompt = (
-                    f"Use these proven viral editing patterns:\n{top_patterns}\n\n"
-                    f"Create a second-by-second editing & hook script for this idea: '{user_idea}'. "
-                    f"{t['ai_prompt_lang']}"
-                )
-                ai_resp = client.models.generate_content(
-                    model="gemini-3.8-flash",
-                    contents=prompt
-                )
-                st.markdown(ai_resp.text)
+                try:
+                    top_patterns = "\n".join(
+                        f"- Hook: {r['hook_type']} | Cuts: {r['total_cuts']} | Strategy: {r['summary_text']}"
+                        for _, r in filtered_df.head(5).iterrows()
+                    )
+                    client = genai.Client(api_key=GEMINI_API_KEY)
+                    prompt = (
+                        f"Use these proven viral editing patterns:\n{top_patterns}\n\n"
+                        f"Create a second-by-second editing & hook script for this idea: '{user_idea}'. "
+                        f"{t['ai_prompt_lang']}"
+                    )
+                    ai_resp = generate_safe_ai(client, prompt)
+                    st.markdown(ai_resp.text)
+                except Exception:
+                    st.warning(t["busy_err"])
 
 with tab4:
     st.write(t["audit_desc"])
@@ -331,12 +348,11 @@ with tab4:
                             f"3) First 3-second hook critique, and 4) Exact timestamps where the creator should add cuts, zooms, or B-roll. "
                             f"{t['ai_prompt_lang']}"
                         )
-                        audit_resp = client.models.generate_content(
-                            model="gemini-3.8-flash",
-                            contents=[g_file, audit_prompt]
-                        )
+                        audit_resp = generate_safe_ai(client, [g_file, audit_prompt])
                         client.files.delete(name=g_file.name)
                         st.markdown(audit_resp.text)
+                    except Exception:
+                        st.warning(t["busy_err"])
                     finally:
                         if os.path.exists(tmp_path):
                             os.remove(tmp_path)
