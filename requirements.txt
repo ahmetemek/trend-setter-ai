@@ -1,9 +1,8 @@
-streamlit>=1.38.0
-supabase>=2.7.0
-google-genai>=0.3.0
-scenedetect[opencv]>=0.6.4
-opencv-python-headless>=4.10.0
-pandas>=2.2.0
-plotly>=5.24.0
-pydantic>=2.8.0
-scenedetect[opencv]
+streamlit
+pandas
+plotly
+supabase
+google-genai
+pydantic
+opencv-python-headless
+scenedetect
