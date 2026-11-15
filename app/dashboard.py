@@ -1,9 +1,13 @@
 import os
+import time
+import tempfile
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 from supabase import create_client, Client
 from google import genai
+from scenedetect import open_video, SceneManager
+from scenedetect.detectors import ContentDetector
 
 # 1. Sayfa Yapılandırması
 st.set_page_config(page_title="TrendPulse AI", page_icon="⚡", layout="wide", initial_sidebar_state="expanded")
@@ -14,7 +18,6 @@ TRANSLATIONS = {
         "dir": "ltr",
         "title": "⚡ TrendPulse AI — Viral Kurgu & Trend Motoru",
         "subtitle": "TikTok ve Reels videolarının kurgu hızı, ilk 3 saniye kancası ve viralite matematiği",
-        "lang_label": "🌐 Dil / Language",
         "filters": "Filtreler",
         "platform": "Platform",
         "niche": "Niş / Kategori",
@@ -26,6 +29,7 @@ TRANSLATIONS = {
         "tab_charts": "📊 Kurgu & Kanca Grafikleri",
         "tab_blueprints": "🎬 Saniye Saniye Montaj Reçeteleri",
         "tab_ai": "🤖 AI Kurgu & Senaryo Asistanı",
+        "tab_audit": "🎥 Videomu Analiz Et",
         "chart1_title": "Kurgu Hızı vs. Viralite (Outlier Skoru)",
         "chart2_title": "En Çok Kazandıran Kanca (Hook) Türleri",
         "x_duration": "Ortalama Sahne Süresi (sn)",
@@ -43,13 +47,20 @@ TRANSLATIONS = {
         "ai_btn": "✨ Viral Kurgu Planı Oluştur",
         "ai_warn": "Lütfen önce bir fikir veya niş yazın.",
         "ai_spin": "Viral reçeteler analiz ediliyor...",
+        "audit_desc": "Kendi dikey videonu (MP4/MOV) yükle; yapay zeka ilk 3 saniye kancanı, kesme hızını ve viralite potansiyelini puanlasın.",
+        "audit_upload": "Videonu Seç (Maks. 50 MB)",
+        "audit_btn": "🚀 Videomu Şimdi Analiz Et",
+        "audit_spin": "Sahne kesmeleri ölçülüyor ve Gemini kurgu yönetmeni videonu izliyor...",
+        "audit_dur": "Video Süresi",
+        "audit_cuts": "Toplam Kesme",
+        "audit_pace": "Ort. Sahne Süresi",
+        "audit_3s": "İlk 3 Sn Kesmesi",
         "ai_prompt_lang": "Yanıtı tamamen Türkçe olarak yaz."
     },
     "English": {
         "dir": "ltr",
         "title": "⚡ TrendPulse AI — Viral Editing & Trend Engine",
         "subtitle": "Editing pacing, first 3-second hooks, and virality math for TikTok & Reels",
-        "lang_label": "🌐 Language",
         "filters": "Filters",
         "platform": "Platform",
         "niche": "Niche / Category",
@@ -61,6 +72,7 @@ TRANSLATIONS = {
         "tab_charts": "📊 Pacing & Hook Analytics",
         "tab_blueprints": "🎬 Second-by-Second Blueprints",
         "tab_ai": "🤖 AI Editing & Script Assistant",
+        "tab_audit": "🎥 Audit My Video",
         "chart1_title": "Editing Speed vs. Virality (Outlier Score)",
         "chart2_title": "Top Performing Hook Types",
         "x_duration": "Avg. Scene Duration (sec)",
@@ -78,13 +90,20 @@ TRANSLATIONS = {
         "ai_btn": "✨ Generate Viral Blueprint",
         "ai_warn": "Please enter a video idea or niche first.",
         "ai_spin": "Analyzing viral blueprints...",
+        "audit_desc": "Upload your vertical video (MP4/MOV); AI will score your first 3-second hook, pacing speed, and virality potential.",
+        "audit_upload": "Choose Your Video (Max 50 MB)",
+        "audit_btn": "🚀 Analyze My Video Now",
+        "audit_spin": "Detecting scene cuts and analyzing hook retention...",
+        "audit_dur": "Duration",
+        "audit_cuts": "Total Cuts",
+        "audit_pace": "Avg. Scene Length",
+        "audit_3s": "First 3s Cuts",
         "ai_prompt_lang": "Write the entire response in English."
     },
     "العربية": {
         "dir": "rtl",
         "title": "⚡ TrendPulse AI — محرك المونتاج والترندات الفيروسية",
         "subtitle": "تحليل سرعة المونتاج، خطاف أول 3 ثوانٍ، ومعادلة الانتشار لتيك توك وريلز",
-        "lang_label": "🌐 اللغة / Language",
         "filters": "الفلاتر",
         "platform": "المنصة",
         "niche": "المجال / الفئة",
@@ -96,6 +115,7 @@ TRANSLATIONS = {
         "tab_charts": "📊 رسوم المونتاج والخطافات",
         "tab_blueprints": "🎬 مخططات المونتاج ثانية بثانية",
         "tab_ai": "🤖 مساعد المونتاج والسيناريو الذكي",
+        "tab_audit": "🎥 تحليل الفيديو الخاص بي",
         "chart1_title": "سرعة المونتاج مقابل الانتشار",
         "chart2_title": "أكثر أنواع الخطافات (Hook) نجاحاً",
         "x_duration": "متوسط مدة المشهد (ثانية)",
@@ -113,13 +133,20 @@ TRANSLATIONS = {
         "ai_btn": "✨ إنشاء خطة مونتاج فيروسية",
         "ai_warn": "يرجى كتابة فكرة أو مجال أولاً.",
         "ai_spin": "جاري تحليل الأنماط الفيروسية...",
+        "audit_desc": "ارفع الفيديو الخاص بك (MP4/MOV) ليقوم الذكاء الاصطناعي بتقييم خطاف أول 3 ثوانٍ وسرعة المونتاج.",
+        "audit_upload": "اختر الفيديو (الحد الأقصى 50 ميجابايت)",
+        "audit_btn": "🚀 تحليل الفيديو الآن",
+        "audit_spin": "جاري قياس القطعات وتحليل الفيديو...",
+        "audit_dur": "مدة الفيديو",
+        "audit_cuts": "إجمالي القطعات",
+        "audit_pace": "متوسط مدة المشهد",
+        "audit_3s": "قطعات أول 3 ثوانٍ",
         "ai_prompt_lang": "اكتب الإجابة بالكامل باللغة العربية الفصحى."
     },
     "हिन्दी": {
         "dir": "ltr",
         "title": "⚡ TrendPulse AI — वायरल एडिटिंग और ट्रेंड इंजन",
         "subtitle": "TikTok और Reels के लिए एडिटिंग स्पीड, पहले 3 सेकंड का हुक और वायरल गणित",
-        "lang_label": "🌐 भाषा / Language",
         "filters": "फ़िल्टर",
         "platform": "प्लेटफ़ॉर्म",
         "niche": "श्रेणी / निश",
@@ -131,6 +158,7 @@ TRANSLATIONS = {
         "tab_charts": "📊 एडिटिंग और हुक एनालिटिक्स",
         "tab_blueprints": "🎬 सेकंड-दर-सेकंड एडिटिंग ब्लूप्रिंट",
         "tab_ai": "🤖 AI एडिटिंग और स्क्रिप्ट असिस्टेंट",
+        "tab_audit": "🎥 मेरा वीडियो एनालाइज़ करें",
         "chart1_title": "एडिटिंग स्पीड बनाम वायरलिटी",
         "chart2_title": "सबसे सफल हुक (Hook) प्रकार",
         "x_duration": "औसत सीन अवधि (सेकंड)",
@@ -148,6 +176,14 @@ TRANSLATIONS = {
         "ai_btn": "✨ वायरल ब्लूप्रिंट बनाएं",
         "ai_warn": "कृपया पहले कोई आइडिया या विषय लिखें।",
         "ai_spin": "वायरल पैटर्न का विश्लेषण हो रहा है...",
+        "audit_desc": "अपना वीडियो (MP4/MOV) अपलोड करें; AI आपके पहले 3 सेकंड के हुक और एडिटिंग स्पीड को स्कोर करेगा।",
+        "audit_upload": "अपना वीडियो चुनें (अधिकतम 50 MB)",
+        "audit_btn": "🚀 मेरा वीडियो अभी एनालाइज़ करें",
+        "audit_spin": "सीन कट्स मापे जा रहे हैं और वीडियो का विश्लेषण हो रहा है...",
+        "audit_dur": "अवधि",
+        "audit_cuts": "कुल कट्स",
+        "audit_pace": "औसत सीन लंबाई",
+        "audit_3s": "पहले 3 सेकंड के कट्स",
         "ai_prompt_lang": "पूरा उत्तर स्पष्ट और सरल हिंदी में लिखें।"
     }
 }
@@ -157,7 +193,6 @@ with st.sidebar:
     selected_lang = st.selectbox("🌐 Dil / Language / اللغة / भाषा", list(TRANSLATIONS.keys()), index=0)
     t = TRANSLATIONS[selected_lang]
 
-# Arayüz sıkışmasını önleyen & Arapça RTL destekleyen hafif CSS
 st.markdown(f"""
     <style>
         section[data-testid="stSidebar"] {{
@@ -211,8 +246,8 @@ col4.metric(t["m_duration"], f"{filtered_df['avg_scene_duration'].mean():.2f} sn
 
 st.divider()
 
-# 7. Sekmeli Ferah Yapı (Menü açıkken dahi sıfır sıkışma)
-tab1, tab2, tab3 = st.tabs([t["tab_charts"], t["tab_blueprints"], t["tab_ai"]])
+# 7. Sekmeli Ferah Yapı (4 Sekme: Grafikler, Reçeteler, AI Asistan, Canlı Video Denetimi)
+tab1, tab2, tab3, tab4 = st.tabs([t["tab_charts"], t["tab_blueprints"], t["tab_ai"], t["tab_audit"]])
 
 with tab1:
     c1, c2 = st.columns([1, 1], gap="large")
@@ -232,7 +267,6 @@ with tab1:
 
     with c2:
         st.subheader(t["chart2_title"])
-        # Uzun kanca metinlerinin grafiği sıkıştırmasını önlemek için 26 karakterle kısalt, tam halini hover'da göster
         filtered_df["short_hook"] = filtered_df["hook_type"].apply(
             lambda x: (x[:26] + "...") if isinstance(x, str) and len(x) > 26 else str(x)
         )
@@ -286,3 +320,61 @@ with tab3:
                     contents=prompt
                 )
                 st.markdown(ai_resp.text)
+
+with tab4:
+    st.write(t["audit_desc"])
+    uploaded_vid = st.file_uploader(t["audit_upload"], type=["mp4", "mov"])
+    
+    if uploaded_vid is not None:
+        if st.button(t["audit_btn"]):
+            if not GEMINI_API_KEY:
+                st.error("GEMINI_API_KEY eksik.")
+            else:
+                with st.spinner(t["audit_spin"]):
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
+                        tmp.write(uploaded_vid.read())
+                        tmp_path = tmp.name
+                    try:
+                        # 1. PySceneDetect ile teknik kurgu hızını ölç
+                        video = open_video(tmp_path)
+                        scene_manager = SceneManager()
+                        scene_manager.add_detector(ContentDetector(threshold=27.0))
+                        scene_manager.detect_scenes(video)
+                        scene_list = scene_manager.get_scene_list()
+
+                        dur = video.duration.seconds
+                        cuts = len(scene_list)
+                        avg_dur = round(dur / max(cuts, 1), 2)
+                        cuts_3s = sum(1 for s in scene_list if s[0].seconds <= 3.0)
+
+                        a1, a2, a3, a4 = st.columns(4)
+                        a1.metric(t["audit_dur"], f"{dur:.1f} sn")
+                        a2.metric(t["audit_cuts"], cuts)
+                        a3.metric(t["audit_pace"], f"{avg_dur} sn")
+                        a4.metric(t["audit_3s"], cuts_3s)
+
+                        # 2. Gemini 3.8 Flash ile videoyu izleyip kurgu eleştirisi yap
+                        client = genai.Client(api_key=GEMINI_API_KEY)
+                        g_file = client.files.upload(file=tmp_path)
+                        while g_file.state.name == "PROCESSING":
+                            time.sleep(1)
+                            g_file = client.files.get(name=g_file.name)
+
+                        avg_viral_pace = filtered_df["avg_scene_duration"].mean()
+                        audit_prompt = (
+                            f"Act as an elite viral short-form video editor. Audit this uploaded video. "
+                            f"Technical metrics: Duration={dur:.1f}s, Total Cuts={cuts}, Avg Scene Duration={avg_dur}s, First 3s Cuts={cuts_3s}. "
+                            f"Benchmark viral avg scene duration in database: {avg_viral_pace:.2f}s. "
+                            f"Give: 1) Virality Score out of 100, 2) First 3-second hook critique, "
+                            f"3) Exact timestamps where the user should add cuts, zooms, or B-roll to boost retention. "
+                            f"{t['ai_prompt_lang']}"
+                        )
+                        audit_resp = client.models.generate_content(
+                            model="gemini-3.8-flash",
+                            contents=[g_file, audit_prompt]
+                        )
+                        client.files.delete(name=g_file.name)
+                        st.markdown(audit_resp.text)
+                    finally:
+                        if os.path.exists(tmp_path):
+                            os.remove(tmp_path)
