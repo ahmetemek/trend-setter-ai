@@ -29,8 +29,8 @@ def _get_secret(name: str) -> str:
 
 
 def _parse_targets(raw_query: str) -> list[str]:
-    """Çoklu etiketleri ve tire/özel karakterleri Apify formatına uygun temiz listeye çevirir."""
-    tokens = re.split(r"[\s,;]+", raw_query.strip())
+    """Çoklu etiketleri ve özel karakterleri Apify formatına uygun temiz listeye çevirir."""
+    tokens = re.split(r"[\s,;]+", str(raw_query or "").strip())
     cleaned = []
     for tok in tokens:
         t_clean = re.sub(r"[^\w]", "", tok)
@@ -84,6 +84,19 @@ def _analyze_video(client, contents):
 def _scrape_live_targets(
     apify: ApifyClient, platform: str, search_type: str, targets: list[str], limit: int
 ) -> tuple[list[dict], int]:
+    # Apify'a her zaman düz list[str] gitmesini garanti altına alır
+    flat_targets = []
+    for item in targets:
+        if isinstance(item, list):
+            flat_targets.extend(re.sub(r"[^\w]", "", str(sub)) for sub in item if re.sub(r"[^\w]", "", str(sub)))
+        else:
+            cleaned_item = re.sub(r"[^\w]", "", str(item))
+            if cleaned_item:
+                flat_targets.append(cleaned_item)
+
+    if not flat_targets:
+        return [], 0
+
     normalized = []
     raw_count = 0
 
@@ -94,9 +107,9 @@ def _scrape_live_targets(
             "shouldDownloadCovers": False,
         }
         if search_type == "hashtag":
-            run_input["hashtags"] = targets
+            run_input["hashtags"] = flat_targets
         else:
-            run_input["profiles"] = targets
+            run_input["profiles"] = flat_targets
 
         run = apify.actor("clockworks/free-tiktok-scraper").call(run_input=run_input, timeout_secs=150)
         dataset_id = _extract_dataset_id(run)
@@ -118,7 +131,7 @@ def _scrape_live_targets(
 
             normalized.append({
                 "platform": "tiktok",
-                "title": (caption or f"#{targets[0]} TikTok #{idx+1}")[:120],
+                "title": (caption or f"#{flat_targets[0]} TikTok #{idx+1}")[:120],
                 "caption": caption,
                 "views": views,
                 "likes": int(item.get("diggCount") or stats.get("diggCount") or 0),
@@ -137,14 +150,14 @@ def _scrape_live_targets(
         if search_type == "hashtag":
             actor_id = "apify/instagram-hashtag-scraper"
             run_input = {
-                "hashtags": targets,
+                "hashtags": flat_targets,
                 "resultsType": "posts",
                 "resultsLimit": fetch_limit,
             }
         else:
             actor_id = "apify/instagram-profile-scraper"
             run_input = {
-                "usernames": targets,
+                "usernames": flat_targets,
                 "resultsLimit": fetch_limit,
             }
 
@@ -154,7 +167,6 @@ def _scrape_live_targets(
             return [], 0
         raw_items = list(apify.dataset(dataset_id).iterate_items())
 
-        # Profil taramasında gönderiler 'latestPosts' içinde gelir; düzleştiriyoruz
         flattened_items = []
         for item in raw_items:
             if isinstance(item.get("latestPosts"), list):
@@ -195,7 +207,7 @@ def _scrape_live_targets(
 
             normalized.append({
                 "platform": "instagram",
-                "title": (caption or f"#{targets[0]} Reels #{idx+1}")[:120],
+                "title": (caption or f"#{flat_targets[0]} Reels #{idx+1}")[:120],
                 "caption": caption,
                 "views": views,
                 "likes": likes,
