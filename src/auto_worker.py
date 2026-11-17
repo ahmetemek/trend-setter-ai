@@ -10,6 +10,7 @@ from google.genai import types
 from supabase import create_client, Client
 from apify_client import ApifyClient
 
+
 def get_clean_env(name: str) -> str:
     val = os.environ.get(name, "").strip().strip('"').strip("'")
     if not val:
@@ -17,17 +18,32 @@ def get_clean_env(name: str) -> str:
         sys.exit(1)
     return val
 
+
 GEMINI_API_KEY = get_clean_env("GEMINI_API_KEY")
 SUPABASE_URL = get_clean_env("SUPABASE_URL").rstrip("/")
 SUPABASE_KEY = get_clean_env("SUPABASE_KEY")
 APIFY_TOKEN = get_clean_env("APIFY_TOKEN")
 
+# Paneldeki 4 ana kategori bozulmadan her saat farklı alt etiketlerden taze video çeker
 NICHES = [
     ("aitools", "Yapay Zeka"),
+    ("chatgpt", "Yapay Zeka"),
+    ("aihacks", "Yapay Zeka"),
+    ("artificialintelligence", "Yapay Zeka"),
     ("ecommerce", "E-Ticaret"),
+    ("dropshipping", "E-Ticaret"),
+    ("shopify", "E-Ticaret"),
+    ("amazonfba", "E-Ticaret"),
     ("business", "Girişimcilik"),
-    ("motivation", "Kişisel Gelişim")
+    ("entrepreneur", "Girişimcilik"),
+    ("startup", "Girişimcilik"),
+    ("sidehustle", "Girişimcilik"),
+    ("motivation", "Kişisel Gelişim"),
+    ("mindset", "Kişisel Gelişim"),
+    ("selfimprovement", "Kişisel Gelişim"),
+    ("productivity", "Kişisel Gelişim"),
 ]
+
 
 class ViralBlueprint(BaseModel):
     hook_type: str = Field(description="Maksimum 3 kelimelik kanca türü (Örn: Merak ve Şok)")
@@ -37,9 +53,10 @@ class ViralBlueprint(BaseModel):
     montage_blueprint: list[str] = Field(description="Saniye saniye kurgu dökümü ['0-3 sn: ...', '3-10 sn: ...']")
     summary_text: str = Field(description="Videonun neden viral olduğunu açıklayan kısa strateji")
 
+
 def analyze_with_fallback(client, contents):
     for model_name in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
-        for attempt in range(2):
+        for _ in range(2):
             try:
                 resp = client.models.generate_content(
                     model=model_name,
@@ -47,19 +64,20 @@ def analyze_with_fallback(client, contents):
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
                         response_schema=ViralBlueprint,
-                        temperature=0.25
-                    )
+                        temperature=0.25,
+                    ),
                 )
                 return json.loads(resp.text)
             except Exception as e:
                 err_msg = str(e)
                 if "503" in err_msg or "429" in err_msg:
-                    time.sleep(5)
+                    time.sleep(4)
                     continue
                 if "404" in err_msg:
                     break
                 raise e
     return None
+
 
 def get_existing_titles(supabase: Client) -> set[str]:
     try:
@@ -69,14 +87,31 @@ def get_existing_titles(supabase: Client) -> set[str]:
         print(f"[UYARI] Mevcut başlıklar okunamadı: {str(e)[:60]}")
         return set()
 
-def fetch_tiktok_items(apify: ApifyClient, hashtag: str, limit: int = 5) -> list[dict]:
-    run = apify.actor("clockworks/free-tiktok-scraper").call(run_input={
-        "hashtags": [hashtag],
-        "resultsPerPage": limit,
-        "shouldDownloadVideos": False,
-        "shouldDownloadCovers": False
-    })
-    raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
+
+def _extract_dataset_id(run) -> str | None:
+    if not run:
+        return None
+    if isinstance(run, dict):
+        return run.get("defaultDatasetId") or run.get("default_dataset_id")
+    return getattr(run, "default_dataset_id", None) or getattr(run, "defaultDatasetId", None)
+
+
+def fetch_tiktok_items(apify: ApifyClient, hashtag: str, limit: int = 6) -> list[dict]:
+    # Maksimum 120 saniye bekler; süre dolarsa kilitlenmez, o ana kadar çekilenleri alır
+    run = apify.actor("clockworks/free-tiktok-scraper").call(
+        run_input={
+            "hashtags": [hashtag],
+            "resultsPerPage": limit,
+            "shouldDownloadVideos": False,
+            "shouldDownloadCovers": False,
+        },
+        timeout_secs=120,
+    )
+    dataset_id = _extract_dataset_id(run)
+    if not dataset_id:
+        return []
+
+    raw_items = list(apify.dataset(dataset_id).iterate_items())
     normalized = []
     for idx, item in enumerate(raw_items[:limit]):
         views = int(item.get("playCount") or 0)
@@ -95,17 +130,26 @@ def fetch_tiktok_items(apify: ApifyClient, hashtag: str, limit: int = 5) -> list
             "outlier_score": round(views / followers, 2),
             "duration": max(int((item.get("videoMeta") or {}).get("duration") or 15), 5),
             "music": (item.get("musicMeta") or {}).get("musicName") or "Orijinal Ses",
-            "cover_url": (item.get("videoMeta") or {}).get("coverUrl")
+            "cover_url": (item.get("videoMeta") or {}).get("coverUrl"),
         })
     return normalized
 
-def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 15) -> list[dict]:
-    run = apify.actor("apify/instagram-hashtag-scraper").call(run_input={
-        "hashtags": [hashtag],
-        "resultsType": "reels",
-        "resultsLimit": limit
-    })
-    raw_items = list(apify.dataset(run.default_dataset_id).iterate_items())
+
+def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 12) -> list[dict]:
+    # Maksimum 120 saniye bekler; 15 dakikalık GitHub zaman aşımını tamamen önler
+    run = apify.actor("apify/instagram-hashtag-scraper").call(
+        run_input={
+            "hashtags": [hashtag],
+            "resultsType": "reels",
+            "resultsLimit": limit,
+        },
+        timeout_secs=120,
+    )
+    dataset_id = _extract_dataset_id(run)
+    if not dataset_id:
+        return []
+
+    raw_items = list(apify.dataset(dataset_id).iterate_items())
     normalized = []
     for idx, item in enumerate(raw_items):
         is_video = (
@@ -138,9 +182,10 @@ def fetch_instagram_items(apify: ApifyClient, hashtag: str, limit: int = 15) -> 
             "outlier_score": outlier_score,
             "duration": duration,
             "music": music_name,
-            "cover_url": item.get("displayUrl")
+            "cover_url": item.get("displayUrl"),
         })
     return normalized[:5]
+
 
 def process_batch(items: list[dict], niche_label: str, existing_titles: set[str], client, supabase: Client) -> int:
     added = 0
@@ -188,18 +233,20 @@ def process_batch(items: list[dict], niche_label: str, existing_titles: set[str]
                 "hook_type": ai_data["hook_type"],
                 "editing_style": ai_data["editing_style"],
                 "montage_blueprint": ai_data["montage_blueprint"],
-                "summary_text": ai_data["summary_text"]
+                "summary_text": ai_data["summary_text"],
             }).execute()
 
             existing_titles.add(title_key)
             added += 1
             print(f"  [OK] {data['platform'].upper()} | {data['title'][:38]}... ({data['views']:,} izlenme)")
-            time.sleep(3)
+            time.sleep(1.5)
         except Exception as e:
             print(f"  [ATLANDI] {data['platform'].upper()} Kayıt {idx+1}: {str(e)[:80]}")
     return added
 
+
 def run_autonomous_worker():
+    start_ts = time.time()
     hashtag, niche_label = random.choice(NICHES)
     print(f"[1/4] #{hashtag} ({niche_label}) için TikTok ve Instagram Reels taraması başlıyor...")
 
@@ -210,21 +257,22 @@ def run_autonomous_worker():
 
     all_items = []
     try:
-        tt_items = fetch_tiktok_items(apify, hashtag, limit=5)
-        print(f"[2/4] TikTok: {len(tt_items)} uygun video bulundu.")
+        tt_items = fetch_tiktok_items(apify, hashtag, limit=6)
+        print(f"[2/4] TikTok: {len(tt_items)} uygun video bulundu ({int(time.time() - start_ts)} sn).")
         all_items.extend(tt_items)
     except Exception as e:
         print(f"[UYARI] TikTok taraması atlandı: {str(e)[:120]}")
 
     try:
-        ig_items = fetch_instagram_items(apify, hashtag, limit=15)
-        print(f"[3/4] Instagram Reels: {len(ig_items)} uygun video bulundu.")
+        ig_items = fetch_instagram_items(apify, hashtag, limit=12)
+        print(f"[3/4] Instagram Reels: {len(ig_items)} uygun video bulundu ({int(time.time() - start_ts)} sn).")
         all_items.extend(ig_items)
     except Exception as e:
         print(f"[UYARI] Instagram Reels taraması atlandı: {str(e)[:120]}")
 
     total_added = process_batch(all_items, niche_label, existing_titles, client, supabase)
-    print(f"[4/4] Tamamlandı! Veritabanına {total_added} yeni benzersiz analiz eklendi.")
+    print(f"[4/4] Tamamlandı! Veritabanına {total_added} yeni benzersiz analiz eklendi (Toplam süre: {int(time.time() - start_ts)} sn).")
+
 
 if __name__ == "__main__":
     run_autonomous_worker()
