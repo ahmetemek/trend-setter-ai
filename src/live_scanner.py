@@ -84,7 +84,6 @@ def _analyze_video(client, contents):
 def _scrape_live_targets(
     apify: ApifyClient, platform: str, search_type: str, targets: list[str], limit: int
 ) -> tuple[list[dict], int]:
-    # Apify'a her zaman düz list[str] gitmesini garanti altına alır
     flat_targets = []
     for item in targets:
         if isinstance(item, list):
@@ -111,7 +110,7 @@ def _scrape_live_targets(
         else:
             run_input["profiles"] = flat_targets
 
-        run = apify.actor("clockworks/free-tiktok-scraper").call(run_input=run_input, timeout_secs=150)
+        run = apify.actor("clockworks/free-tiktok-scraper").call(run_input=run_input)
         dataset_id = _extract_dataset_id(run)
         if not dataset_id:
             return [], 0
@@ -161,7 +160,7 @@ def _scrape_live_targets(
                 "resultsLimit": fetch_limit,
             }
 
-        run = apify.actor(actor_id).call(run_input=run_input, timeout_secs=150)
+        run = apify.actor(actor_id).call(run_input=run_input)
         dataset_id = _extract_dataset_id(run)
         if not dataset_id:
             return [], 0
