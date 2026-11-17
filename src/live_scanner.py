@@ -29,12 +29,11 @@ def _get_secret(name: str) -> str:
 
 
 def _parse_targets(raw_query: str) -> list[str]:
-    """'#uzay #space, nasa' gibi çoklu girişleri Apify kurallarına uygun temiz listeye çevirir."""
+    """Çoklu etiketleri ve tire/özel karakterleri Apify formatına uygun temiz listeye çevirir."""
     tokens = re.split(r"[\s,;]+", raw_query.strip())
     cleaned = []
     for tok in tokens:
-        t_clean = tok.lstrip("#").lstrip("@").strip()
-        t_clean = re.sub(r'[\s#?!.,;:+*=&%#@/\\~^|<>()\[\]{}"\'`]', "", t_clean)
+        t_clean = re.sub(r"[^\w]", "", tok)
         if t_clean and t_clean not in cleaned:
             cleaned.append(t_clean)
     return cleaned
@@ -82,13 +81,15 @@ def _analyze_video(client, contents):
     return None
 
 
-def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, targets: list[str], limit: int) -> list[dict]:
+def _scrape_live_targets(
+    apify: ApifyClient, platform: str, search_type: str, targets: list[str], limit: int
+) -> tuple[list[dict], int]:
     normalized = []
-    per_target_limit = max(2, (limit + len(targets) - 1) // max(len(targets), 1))
+    raw_count = 0
 
     if platform == "tiktok":
         run_input = {
-            "resultsPerPage": per_target_limit,
+            "resultsPerPage": max(12, limit * 3),
             "shouldDownloadVideos": False,
             "shouldDownloadCovers": False,
         }
@@ -100,57 +101,83 @@ def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, ta
         run = apify.actor("clockworks/free-tiktok-scraper").call(run_input=run_input, timeout_secs=150)
         dataset_id = _extract_dataset_id(run)
         if not dataset_id:
-            return []
+            return [], 0
         raw_items = list(apify.dataset(dataset_id).iterate_items())
+        raw_count = len(raw_items)
 
         for idx, item in enumerate(raw_items):
-            views = int(item.get("playCount") or 0)
-            if views < 1000:
+            stats = item.get("stats") or {}
+            views = int(item.get("playCount") or stats.get("playCount") or 0)
+            if views < 500:
                 continue
-            followers = max(int((item.get("authorMeta") or {}).get("fans") or 1000), 1)
-            caption = item.get("text") or ""
+            author_meta = item.get("authorMeta") or item.get("author") or {}
+            followers = max(int(author_meta.get("fans") or author_meta.get("followers") or 1000), 1)
+            caption = item.get("text") or item.get("desc") or ""
+            video_meta = item.get("videoMeta") or item.get("video") or {}
+            music_meta = item.get("musicMeta") or item.get("music") or {}
+
             normalized.append({
                 "platform": "tiktok",
                 "title": (caption or f"#{targets[0]} TikTok #{idx+1}")[:120],
                 "caption": caption,
                 "views": views,
-                "likes": int(item.get("diggCount") or 0),
-                "saves": int(item.get("collectCount") or 0),
+                "likes": int(item.get("diggCount") or stats.get("diggCount") or 0),
+                "saves": int(item.get("collectCount") or stats.get("collectCount") or 0),
                 "outlier_score": round(views / followers, 2),
-                "duration": max(int((item.get("videoMeta") or {}).get("duration") or 15), 5),
-                "music": (item.get("musicMeta") or {}).get("musicName") or "Orijinal Ses",
-                "cover_url": (item.get("videoMeta") or {}).get("coverUrl"),
+                "duration": max(int(video_meta.get("duration") or 15), 5),
+                "music": music_meta.get("musicName") or music_meta.get("title") or "Orijinal Ses",
+                "cover_url": video_meta.get("coverUrl") or video_meta.get("cover"),
                 "url": item.get("webVideoUrl") or "",
             })
             if len(normalized) >= limit:
                 break
 
     else:
+        fetch_limit = max(24, limit * 6)
         if search_type == "hashtag":
             actor_id = "apify/instagram-hashtag-scraper"
             run_input = {
                 "hashtags": targets,
-                "resultsType": "reels",
-                "resultsLimit": max(limit * 2, per_target_limit * len(targets) * 2),
+                "resultsType": "posts",
+                "resultsLimit": fetch_limit,
             }
         else:
             actor_id = "apify/instagram-profile-scraper"
             run_input = {
                 "usernames": targets,
-                "resultsLimit": max(limit * 2, per_target_limit * len(targets) * 2),
+                "resultsLimit": fetch_limit,
             }
 
         run = apify.actor(actor_id).call(run_input=run_input, timeout_secs=150)
         dataset_id = _extract_dataset_id(run)
         if not dataset_id:
-            return []
+            return [], 0
         raw_items = list(apify.dataset(dataset_id).iterate_items())
 
-        for idx, item in enumerate(raw_items):
+        # Profil taramasında gönderiler 'latestPosts' içinde gelir; düzleştiriyoruz
+        flattened_items = []
+        for item in raw_items:
+            if isinstance(item.get("latestPosts"), list):
+                prof_followers = max(int(item.get("followersCount") or 2500), 1)
+                for post in item["latestPosts"]:
+                    post["_profile_followers"] = prof_followers
+                    flattened_items.append(post)
+            else:
+                flattened_items.append(item)
+
+        raw_count = len(flattened_items)
+
+        for idx, item in enumerate(flattened_items):
             is_video = (
                 item.get("type") in ("Video", "Reel")
                 or item.get("productType") == "clips"
-                or bool(item.get("videoUrl") or item.get("videoViewCount") or item.get("videoPlayCount"))
+                or bool(item.get("isVideo"))
+                or bool(
+                    item.get("videoUrl")
+                    or item.get("videoViewCount")
+                    or item.get("videoPlayCount")
+                    or item.get("videoDuration")
+                )
             )
             if not is_video:
                 continue
@@ -160,6 +187,7 @@ def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, ta
             raw_views = int(item.get("videoViewCount") or item.get("videoPlayCount") or 0)
             views = raw_views if raw_views > 0 else (likes * 15 if likes > 0 else 15000)
 
+            followers = max(int(item.get("_profile_followers") or 2500), 1)
             caption = item.get("caption") or ""
             duration = max(int(float(item.get("videoDuration") or 15)), 5)
             music_info = item.get("musicInfo") or {}
@@ -172,7 +200,7 @@ def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, ta
                 "views": views,
                 "likes": likes,
                 "saves": comments,
-                "outlier_score": round(views / 2500, 2),
+                "outlier_score": round(views / followers, 2),
                 "duration": duration,
                 "music": music_name,
                 "cover_url": item.get("displayUrl"),
@@ -181,7 +209,7 @@ def _scrape_live_targets(apify: ApifyClient, platform: str, search_type: str, ta
             if len(normalized) >= limit:
                 break
 
-    return normalized
+    return normalized, raw_count
 
 
 def render_live_search_tab(supabase, lang_code: str = "tr"):
@@ -320,7 +348,7 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
             st.write(f"📡 **{platform.upper()}** üzerinden `{targets_display}` verileri çekiliyor (30-60 sn sürebilir)...")
             try:
                 apify = ApifyClient(apify_token)
-                raw_videos = _scrape_live_targets(apify, platform, mode_choice, parsed_targets, limit)
+                raw_videos, raw_count = _scrape_live_targets(apify, platform, mode_choice, parsed_targets, limit)
             except Exception as e:
                 status.update(label="Veri çekme hatası", state="error")
                 st.error(f"Apify hatası: {e}")
@@ -328,7 +356,10 @@ def render_live_search_tab(supabase, lang_code: str = "tr"):
 
             if not raw_videos:
                 status.update(label="Uygun video bulunamadı", state="error")
-                st.warning("Bu arama için yeterli etkileşime sahip video bulunamadı. Farklı bir etiket veya hesap deneyin.")
+                if raw_count == 0:
+                    st.warning("Apify bu sorgu için 0 gönderi döndürdü (Instagram geçici kısıtlama uygulamış veya hesap gizli olabilir). TikTok seçeneğini veya farklı bir etiketi deneyin.")
+                else:
+                    st.warning(f"Apify {raw_count} gönderi çekti ancak bunların tamamı fotoğraf/galeriydi (video/Reels bulunamadı). Farklı bir etiket deneyin.")
                 return
 
             st.write(f"✅ **{len(raw_videos)}** video bulundu. Gemini ile saniye saniye kurgu reçetesi çıkarılıyor...")
