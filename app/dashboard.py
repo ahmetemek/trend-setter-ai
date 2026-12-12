@@ -13,6 +13,7 @@ from google import genai
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from src.live_scanner import render_live_search_tab
+from src.about_page import render_about_tab
 
 # 1. Sayfa Yapılandırması
 st.set_page_config(
@@ -47,6 +48,7 @@ TRANSLATIONS = {
         "tab_studio": "🎬 Çekim Stüdyosu & Teleprompter",
         "tab_audit": "⚔️ Rakip & Kurgu Teşhisi",
         "tab_live": "🔍 Canlı Trend Ara",
+        "tab_about": "ℹ️ Nasıl Çalışır?",
         "breakout_header": "🚀 Doyuma Ulaşmadan Yakalanan Patlama Formatları",
         "breakout_sub": "Takipçi ortalamasının katbekat üzerine çıkan yüksek ivmeli videolar",
         "use_in_studio": "🎬 Stüdyoda Uyarla",
@@ -119,6 +121,7 @@ TRANSLATIONS = {
         "tab_studio": "🎬 Shooting Studio & Teleprompter",
         "tab_audit": "⚔️ Competitor & Pacing Audit",
         "tab_live": "🔍 Live Trend Search",
+        "tab_about": "ℹ️ How It Works",
         "breakout_header": "🚀 Breakout Formats Caught Before Saturation",
         "breakout_sub": "High-velocity videos outperforming creator follower averages by multiples",
         "use_in_studio": "🎬 Adapt in Studio",
@@ -191,6 +194,7 @@ TRANSLATIONS = {
         "tab_studio": "🎬 استوديو التصوير والملقن",
         "tab_audit": "⚔️ تشخيص المنافسين والمونتاج",
         "tab_live": "🔍 بحث الترند المباشر",
+        "tab_about": "ℹ️ كيف يعمل؟",
         "breakout_header": "🚀 قوالب صاعدة تم رصدها قبل التشبع",
         "breakout_sub": "فيديوهات حققت أضعاف متوسط مشاهدات الحساب في وقت قياسي",
         "use_in_studio": "🎬 خصص في الاستوديو",
@@ -263,6 +267,7 @@ TRANSLATIONS = {
         "tab_studio": "🎬 शूटिंग स्टूडियो और टेलीप्रॉम्प्टर",
         "tab_audit": "⚔️ प्रतिद्वंद्वी और एडिटिंग जांच",
         "tab_live": "🔍 लाइव ट्रेंड खोजें",
+        "tab_about": "ℹ️ यह कैसे काम करता है?",
         "breakout_header": "🚀 सैचुरेशन से पहले पकड़े गए ब्रेकआउट फ़ॉर्मेट",
         "breakout_sub": "छोटे अकाउंट्स पर कई गुना अधिक व्यूज़ लाने वाले तेज़ ट्रेंड",
         "use_in_studio": "🎬 स्टूडियो में बदलें",
@@ -522,6 +527,8 @@ if df.empty:
     st.warning(t["no_data"])
     st.stop()
 
+df = df.drop_duplicates(subset=["platform", "video_title"], keep="first")
+
 # 5. Yan Menü Filtreleri
 st.sidebar.header(t["filters"])
 platforms = st.sidebar.multiselect(t["platform"], options=df["platform"].unique(), default=df["platform"].unique())
@@ -565,13 +572,14 @@ col4.metric(t["m_duration"], f"{winning_pace:.2f} sn")
 
 st.divider()
 
-# 7. Sekmeli Yapı (Trend-Setter & Üretim Odaklı 5 Sekme)
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+# 7. Sekmeli Yapı (Trend-Setter & Üretim Odaklı 6 Sekme)
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     t["tab_radar"],
     t["tab_swipe"],
     t["tab_studio"],
     t["tab_audit"],
     t["tab_live"],
+    t["tab_about"],
 ])
 
 # --- SEKME 1: ERKEN TREND RADARI ---
@@ -919,3 +927,7 @@ with tab4:
 # --- SEKME 5: CANLI TREND & RAKİP TARAYICI ---
 with tab5:
     render_live_search_tab(supabase, lang_code=t["code"])
+
+# --- SEKME 6: NASIL ÇALIŞIR? / REHBER ---
+with tab6:
+    render_about_tab(lang_code=t["code"])
