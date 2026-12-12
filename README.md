@@ -81,3 +81,9 @@ Yapay Zeka Kurgu Analizi: Google GenAI SDK (gemini-3.8-flash / gemini-2.5-flash 
 Veritabanı: Supabase (PostgreSQL)
 
 Otomasyon: GitHub Actions (src/auto_worker.py)
+
+👨‍💻 Geliştirici ve İletişim / Developer & Contact
+Ad Soyad / Name: Ahmet Emek
+GitHub: @ahmetemek
+E-posta / Email: abdulemek07@gmail.com
+Telefon / Phone: +90 530 127 58 07
