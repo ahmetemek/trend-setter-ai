@@ -1000,10 +1000,15 @@ with tab1:
         )
         fig_hooks.update_traces(textposition="outside", cliponaxis=False)
         fig_hooks.update_layout(
-            margin=dict(l=10, r=35, t=20, b=10),
+            margin=dict(l=10, r=45, t=20, b=10),
             height=380,
             coloraxis_showscale=False,
-            xaxis=dict(dtick=1, gridcolor="rgba(255,255,255,0.08)", zeroline=False),
+            xaxis=dict(
+                nticks=6,
+                range=[0, max(1, hook_counts["count"].max()) * 1.15],
+                gridcolor="rgba(255,255,255,0.08)",
+                zeroline=False,
+            ),
             yaxis=dict(automargin=True),
         )
         st.plotly_chart(fig_hooks, use_container_width=True)
