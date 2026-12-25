@@ -2,6 +2,8 @@ import os
 import re
 import time
 import json
+import uuid
+import threading
 import tempfile
 import requests
 from fastapi import FastAPI, UploadFile, File, Form
@@ -25,6 +27,8 @@ app.add_middleware(
 
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+SCAN_JOBS: dict[str, dict] = {}
 
 
 def get_env(name: str, default: str = "") -> str:
@@ -85,8 +89,7 @@ def generate_safe_ai(client, contents, config=None):
                 return client.models.generate_content(model=m, contents=contents)
             except Exception as e:
                 last_err = e
-                err_str = str(e)
-                if "404" in err_str:
+                if "404" in str(e):
                     break
                 time.sleep(2)
     raise last_err
@@ -236,6 +239,108 @@ def _scrape_live_targets(
     return normalized, raw_count
 
 
+def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: list[str], final_niche: str):
+    try:
+        SCAN_JOBS[job_id]["message"] = f"📡 {req.platform.upper()} üzerinden videolar çekiliyor (Apify)..."
+        apify = ApifyClient(APIFY_TOKEN)
+        raw_videos, raw_count = _scrape_live_targets(
+            apify, req.platform, req.search_type, parsed_targets, req.limit
+        )
+    except Exception as e:
+        SCAN_JOBS[job_id] = {"status": "error", "error": f"Apify hatası: {e}"}
+        return
+
+    if not raw_videos:
+        msg = (
+            "Apify 0 gönderi döndürdü (Instagram geçici kısıtlama uygulamış veya hesap gizli olabilir)."
+            if raw_count == 0
+            else f"Apify {raw_count} gönderi çekti ancak video/Reels bulunamadı."
+        )
+        SCAN_JOBS[job_id] = {"status": "error", "error": msg}
+        return
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    existing_titles = set()
+    if req.save_to_db and supabase is not None:
+        try:
+            res = supabase.table("trend_videos").select("video_title").execute()
+            existing_titles = {r["video_title"].strip().lower() for r in (res.data or []) if r.get("video_title")}
+        except Exception:
+            pass
+
+    results = []
+    saved_count = 0
+    total_vids = len(raw_videos)
+
+    for idx, v in enumerate(raw_videos):
+        SCAN_JOBS[job_id]["message"] = f"🎬 Video {idx+1}/{total_vids} analiz ediliyor: {v['title'][:45]}..."
+        contents = []
+        if v.get("cover_url"):
+            try:
+                img_r = requests.get(v["cover_url"], timeout=6)
+                if img_r.status_code == 200:
+                    contents.append(types.Part.from_bytes(data=img_r.content, mime_type="image/jpeg"))
+            except Exception:
+                pass
+
+        prompt = (
+            f"Viral kısa video kurgu yönetmeni olarak bu {req.platform.upper()} içeriğini analiz et:\n"
+            f"- Kategori: {final_niche} | Süre: {v['duration']} sn | Müzik: {v['music']}\n"
+            f"- Açıklama: {v['caption'][:500]}\n"
+            f"- İstatistikler: {v['views']:,} izlenme, {v['likes']:,} beğeni\n"
+            f"İlk 3 saniye kancasını, kurgu ritmini ve saniye saniye uygulanabilir montaj planını çıkar."
+        )
+        contents.append(prompt)
+
+        try:
+            ai_resp = generate_safe_ai(
+                client,
+                contents,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=ViralBlueprint,
+                    temperature=0.25,
+                ),
+            )
+            ai_data = json.loads(ai_resp.text)
+            total_cuts = max(int(ai_data["estimated_cuts"]), 2)
+            avg_scene = round(v["duration"] / total_cuts, 2)
+
+            record = {
+                "platform": v["platform"],
+                "niche": final_niche,
+                "video_title": v["title"],
+                "views": v["views"],
+                "outlier_score": v["outlier_score"],
+                "total_cuts": total_cuts,
+                "avg_scene_duration": avg_scene,
+                "first_3s_cuts": ai_data["first_3s_cuts"],
+                "hook_type": ai_data["hook_type"],
+                "editing_style": ai_data["editing_style"],
+                "montage_blueprint": ai_data["montage_blueprint"],
+                "summary_text": ai_data["summary_text"],
+            }
+            results.append({**record, "url": v["url"], "duration": v["duration"]})
+
+            if req.save_to_db and supabase is not None:
+                title_key = record["video_title"].strip().lower()
+                if title_key not in existing_titles:
+                    supabase.table("trend_videos").insert(record).execute()
+                    existing_titles.add(title_key)
+                    saved_count += 1
+
+            time.sleep(1.0)
+        except Exception:
+            continue
+
+    SCAN_JOBS[job_id] = {
+        "status": "done",
+        "results": results,
+        "saved_count": saved_count,
+        "niche": final_niche,
+    }
+
+
 @app.get("/")
 def serve_home():
     return FileResponse("static/index.html")
@@ -382,7 +487,7 @@ async def audit_video(
 
 
 @app.post("/api/live-scan")
-def run_live_scan(req: LiveScanRequest):
+def start_live_scan(req: LiveScanRequest):
     if not APIFY_TOKEN:
         return JSONResponse({"error": "APIFY_TOKEN ortam değişkeni eksik."}, status_code=500)
     if not GEMINI_API_KEY:
@@ -395,92 +500,22 @@ def run_live_scan(req: LiveScanRequest):
     auto_category = ", ".join(tag.capitalize() for tag in parsed_targets[:3])
     final_niche = req.niche_label.strip() or auto_category
 
-    try:
-        apify = ApifyClient(APIFY_TOKEN)
-        raw_videos, raw_count = _scrape_live_targets(
-            apify, req.platform, req.search_type, parsed_targets, req.limit
-        )
-    except Exception as e:
-        return JSONResponse({"error": f"Apify hatası: {e}"}, status_code=502)
+    job_id = str(uuid.uuid4())
+    SCAN_JOBS[job_id] = {"status": "running", "message": "📡 Canlı tarama başlatılıyor..."}
 
-    if not raw_videos:
-        msg = (
-            "Apify 0 gönderi döndürdü (Instagram geçici kısıtlama uygulamış veya hesap gizli olabilir)."
-            if raw_count == 0
-            else f"Apify {raw_count} gönderi çekti ancak video/Reels bulunamadı."
-        )
-        return JSONResponse({"error": msg}, status_code=404)
+    worker = threading.Thread(
+        target=_run_live_scan_worker,
+        args=(job_id, req, parsed_targets, final_niche),
+        daemon=True,
+    )
+    worker.start()
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    existing_titles = set()
-    if req.save_to_db and supabase is not None:
-        try:
-            res = supabase.table("trend_videos").select("video_title").execute()
-            existing_titles = {r["video_title"].strip().lower() for r in (res.data or []) if r.get("video_title")}
-        except Exception:
-            pass
+    return {"job_id": job_id, "status": "running"}
 
-    results = []
-    saved_count = 0
 
-    for v in raw_videos:
-        contents = []
-        if v.get("cover_url"):
-            try:
-                img_r = requests.get(v["cover_url"], timeout=6)
-                if img_r.status_code == 200:
-                    contents.append(types.Part.from_bytes(data=img_r.content, mime_type="image/jpeg"))
-            except Exception:
-                pass
-
-        prompt = (
-            f"Viral kısa video kurgu yönetmeni olarak bu {req.platform.upper()} içeriğini analiz et:\n"
-            f"- Kategori: {final_niche} | Süre: {v['duration']} sn | Müzik: {v['music']}\n"
-            f"- Açıklama: {v['caption'][:500]}\n"
-            f"- İstatistikler: {v['views']:,} izlenme, {v['likes']:,} beğeni\n"
-            f"İlk 3 saniye kancasını, kurgu ritmini ve saniye saniye uygulanabilir montaj planını çıkar."
-        )
-        contents.append(prompt)
-
-        try:
-            ai_resp = generate_safe_ai(
-                client,
-                contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ViralBlueprint,
-                    temperature=0.25,
-                ),
-            )
-            ai_data = json.loads(ai_resp.text)
-            total_cuts = max(int(ai_data["estimated_cuts"]), 2)
-            avg_scene = round(v["duration"] / total_cuts, 2)
-
-            record = {
-                "platform": v["platform"],
-                "niche": final_niche,
-                "video_title": v["title"],
-                "views": v["views"],
-                "outlier_score": v["outlier_score"],
-                "total_cuts": total_cuts,
-                "avg_scene_duration": avg_scene,
-                "first_3s_cuts": ai_data["first_3s_cuts"],
-                "hook_type": ai_data["hook_type"],
-                "editing_style": ai_data["editing_style"],
-                "montage_blueprint": ai_data["montage_blueprint"],
-                "summary_text": ai_data["summary_text"],
-            }
-            results.append({**record, "url": v["url"], "duration": v["duration"]})
-
-            if req.save_to_db and supabase is not None:
-                title_key = record["video_title"].strip().lower()
-                if title_key not in existing_titles:
-                    supabase.table("trend_videos").insert(record).execute()
-                    existing_titles.add(title_key)
-                    saved_count += 1
-
-            time.sleep(1.0)
-        except Exception:
-            continue
-
-    return {"results": results, "saved_count": saved_count, "niche": final_niche}
+@app.get("/api/live-scan/{job_id}")
+def get_live_scan_status(job_id: str):
+    job = SCAN_JOBS.get(job_id)
+    if not job:
+        return JSONResponse({"status": "error", "error": "Tarama oturumu bulunamadı."}, status_code=404)
+    return job
