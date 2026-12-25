@@ -811,6 +811,20 @@
       }
     }
 
+    async function pollJob(jobId, onProgress) {
+      while (true) {
+        await new Promise(r => setTimeout(r, 2000));
+        const job = await safeFetchJson(`/api/jobs/${jobId}`);
+        if (job.status === "running") {
+          if (onProgress && job.message) onProgress(job.message);
+        } else if (job.status === "error") {
+          throw new Error(job.error || "İşlem başarısız oldu.");
+        } else if (job.status === "done") {
+          return job;
+        }
+      }
+    }
+
     function autoFillLiveNiche(rawVal) {
       const nicheInput = document.getElementById("liveNicheInput");
       if (nicheInput.dataset.manual) return;
@@ -1256,8 +1270,11 @@
       const duration = document.getElementById("studioDurSelect").value;
       if (!topic) return;
 
+      const genBtn = document.getElementById("studioGenBtn");
       const statusEl = document.getElementById("studioStatus");
       const outEl = document.getElementById("studioGuideOutput");
+      genBtn.disabled = true;
+      genBtn.classList.add("opacity-60");
       statusEl.innerText = t.studio_spin;
       statusEl.classList.remove("hidden");
 
@@ -1268,7 +1285,7 @@
       }));
 
       try {
-        const data = await safeFetchJson("/api/studio/generate", {
+        const startData = await safeFetchJson("/api/studio/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1279,11 +1296,13 @@
             top_patterns: topPatterns
           })
         });
-        statusEl.classList.add("hidden");
-        if (data.error) {
-          alert(data.error);
+        if (startData.error) {
+          statusEl.innerText = `⚠️ ${startData.error}`;
           return;
         }
+
+        const data = await pollJob(startData.job_id);
+        statusEl.classList.add("hidden");
         outEl.innerHTML = marked.parse(data.production_guide || "");
         outEl.classList.remove("hidden");
 
@@ -1292,8 +1311,10 @@
         editor.dataset.customized = "1";
         syncTeleprompterText();
       } catch (err) {
-        statusEl.classList.add("hidden");
-        alert(err.message || err);
+        statusEl.innerText = `⚠️ ${err.message || err}`;
+      } finally {
+        genBtn.disabled = false;
+        genBtn.classList.remove("opacity-60");
       }
     }
 
@@ -1394,8 +1415,11 @@
       const fileInput = document.getElementById("auditVideoFile");
       if (!fileInput.files.length) return;
 
+      const btn = document.getElementById("auditVideoBtn");
       const statusEl = document.getElementById("videoAuditStatus");
       const outEl = document.getElementById("videoAuditOutput");
+      btn.disabled = true;
+      btn.classList.add("opacity-60");
       statusEl.innerText = t.audit_spin;
       statusEl.classList.remove("hidden");
       outEl.classList.add("hidden");
@@ -1408,17 +1432,20 @@
       formData.append("lang_prompt", t.ai_prompt_lang);
 
       try {
-        const data = await safeFetchJson("/api/audit/video", { method: "POST", body: formData });
-        statusEl.classList.add("hidden");
-        if (data.error) {
-          alert(data.error);
+        const startData = await safeFetchJson("/api/audit/video", { method: "POST", body: formData });
+        if (startData.error) {
+          statusEl.innerText = `⚠️ ${startData.error}`;
           return;
         }
+        const data = await pollJob(startData.job_id, msg => { statusEl.innerText = msg; });
+        statusEl.classList.add("hidden");
         outEl.innerHTML = marked.parse(data.report || "");
         outEl.classList.remove("hidden");
       } catch (err) {
-        statusEl.classList.add("hidden");
-        alert(err.message || err);
+        statusEl.innerText = `⚠️ ${err.message || err}`;
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove("opacity-60");
       }
     }
 
@@ -1455,23 +1482,7 @@
           return;
         }
 
-        const jobId = startData.job_id;
-        let finalJob = null;
-
-        while (true) {
-          await new Promise(r => setTimeout(r, 2500));
-          const job = await safeFetchJson(`/api/live-scan/${jobId}`);
-          if (job.status === "running") {
-            if (job.message) statusBox.innerText = job.message;
-          } else if (job.status === "error") {
-            statusBox.innerText = `⚠️ ${job.error}`;
-            return;
-          } else if (job.status === "done") {
-            finalJob = job;
-            break;
-          }
-        }
-
+        const finalJob = await pollJob(startData.job_id, msg => { statusBox.innerText = msg; });
         const results = finalJob.results || [];
         statusBox.innerText = `✅ ${results.length} video analiz edildi (${finalJob.saved_count} yeni kayıt '${finalJob.niche}' kategorisine eklendi).`;
 
