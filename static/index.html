@@ -223,7 +223,6 @@
     <!-- TAB 4: COMPETITOR & PACING AUDIT -->
     <section id="tab-audit" class="tab-panel hidden space-y-6">
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Quick Pacing Audit -->
         <div class="glass-card rounded-2xl p-5 space-y-4">
           <h3 id="auditQuickTitle" class="text-base font-bold text-white"></h3>
           <div class="grid grid-cols-3 gap-3">
@@ -248,7 +247,6 @@
           <div id="quickAuditResult" class="hidden space-y-3 pt-2"></div>
         </div>
 
-        <!-- Video Upload Vision Audit -->
         <div class="glass-card rounded-2xl p-5 space-y-4">
           <h3 id="auditVideoTitle" class="text-base font-bold text-white"></h3>
           <p id="auditDesc" class="text-xs sm:text-sm text-slate-400"></p>
@@ -285,14 +283,14 @@
           </div>
           <div>
             <label id="liveQueryLbl" class="block text-xs font-bold text-slate-300 mb-1"></label>
-            <input type="text" id="liveQueryInput" placeholder="#uzay #space #nasa" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+            <input type="text" id="liveQueryInput" oninput="autoFillLiveNiche(this.value)" placeholder="#uzay #space #nasa" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
           </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
           <div>
             <label id="liveNicheLbl" class="block text-xs font-bold text-slate-300 mb-1"></label>
-            <input type="text" id="liveNicheInput" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white" />
+            <input type="text" id="liveNicheInput" oninput="this.dataset.manual='1'" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white" />
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-300 mb-1"><span id="liveLimitLbl"></span>: <span id="liveLimitVal" class="text-cyan-300">4</span></label>
@@ -410,7 +408,7 @@
         live_limit: "Analiz Edilecek Video Sayısı",
         live_save_db: "Sonuçları ana veritabanına (Supabase) kaydet",
         live_btn: "🚀 Canlı Taramayı Başlat",
-        live_spin: "📡 Canlı veriler çekiliyor ve Gemini ile saniye saniye kurgu reçetesi çıkarılıyor (30–60 sn)...",
+        live_spin: "📡 Canlı veriler çekiliyor ve Gemini ile saniye saniye kurgu reçetesi çıkarılıyor...",
         ai_prompt_lang: "Yanıtı tamamen Türkçe olarak yaz.",
         hooks: {
           shock: "Şok & Ters Köşe",
@@ -522,7 +520,7 @@
         live_limit: "Videos to Analyze",
         live_save_db: "Save results to main database (Supabase)",
         live_btn: "🚀 Start Live Scan",
-        live_spin: "📡 Fetching live videos and extracting second-by-second editing blueprints with Gemini (30–60s)...",
+        live_spin: "📡 Fetching live videos and extracting second-by-second editing blueprints with Gemini...",
         ai_prompt_lang: "Write the entire response in English.",
         hooks: {
           shock: "Shock & Plot Twist",
@@ -634,7 +632,7 @@
         live_limit: "عدد الفيديوهات للتحليل",
         live_save_db: "حفظ النتائج في قاعدة البيانات الرئيسية",
         live_btn: "🚀 بدء الفحص المباشر",
-        live_spin: "📡 جاري سحب الفيديوهات وتحليل المونتاج عبر الذكاء الاصطناعي (30–60 ثانية)...",
+        live_spin: "📡 جاري سحب الفيديوهات وتحليل المونتاج عبر الذكاء الاصطناعي...",
         ai_prompt_lang: "اكتب الإجابة بالكامل باللغة العربية الفصحى.",
         hooks: {
           shock: "صدمة ومفاجأة",
@@ -745,7 +743,7 @@
         live_limit: "विश्लेषण के लिए वीडियो संख्या",
         live_save_db: "परिणाम मुख्य डेटाबेस में सेव करें",
         live_btn: "🚀 लाइव स्कैन शुरू करें",
-        live_spin: "📡 लाइव वीडियो निकाले जा रहे हैं और Gemini से विश्लेषण हो रहा है (30–60 सेकंड)...",
+        live_spin: "📡 लाइव वीडियो निकाले जा रहे हैं और Gemini से विश्लेषण हो रहा है...",
         ai_prompt_lang: "पूरा उत्तर स्पष्ट और सरल हिंदी में लिखें।",
         hooks: {
           shock: "शॉक और ट्विस्ट",
@@ -802,6 +800,28 @@
     let tpPlaying = false;
     let tpTimer = null;
     let currentBench = { hook: "-", pace: 2.5, first3: 2.0 };
+
+    async function safeFetchJson(url, options) {
+      const res = await fetch(url, options);
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+    }
+
+    function autoFillLiveNiche(rawVal) {
+      const nicheInput = document.getElementById("liveNicheInput");
+      if (nicheInput.dataset.manual) return;
+      const tags = String(rawVal || "")
+        .split(/[\s,;]+/)
+        .map(s => s.replace(/[^\w\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u0900-\u097F]/g, ""))
+        .filter(Boolean)
+        .slice(0, 3)
+        .map(s => s.charAt(0).toUpperCase() + s.slice(1));
+      nicheInput.value = tags.join(", ");
+    }
 
     function escapeHtml(str) {
       return String(str || "")
@@ -914,7 +934,6 @@
       document.getElementById("liveSaveDbLbl").innerText = t.live_save_db;
       document.getElementById("liveRunBtn").innerText = t.live_btn;
 
-      // About Tab
       const ab = t.about;
       document.getElementById("aboutHeroTitle").innerText = ab.hero_title;
       document.getElementById("aboutHeroSub").innerText = ab.hero_sub;
@@ -960,8 +979,7 @@
 
     async function fetchData(resetFilters = false) {
       try {
-        const res = await fetch("/api/data");
-        const data = await res.json();
+        const data = await safeFetchJson("/api/data");
         allVideos = data.videos || [];
         const plats = [...new Set(allVideos.map(v => v.platform).filter(Boolean))];
         const niches = [...new Set(allVideos.map(v => v.niche).filter(Boolean))];
@@ -1040,9 +1058,8 @@
       document.getElementById("kpiValCuts").innerText = winTotCuts.toFixed(1);
       document.getElementById("kpiValDuration").innerText = `${winPace.toFixed(2)} sn`;
 
-      // Breakout Top 6 Cards
       const top6 = sortedByOutlier.slice(0, 6);
-      document.getElementById("breakoutGrid").innerHTML = top6.map((v, idx) => {
+      document.getElementById("breakoutGrid").innerHTML = top6.map(v => {
         const key = videoKey(v);
         const isSaved = Boolean(swipeFile[key]);
         const isTT = String(v.platform).toLowerCase() === "tiktok";
@@ -1251,7 +1268,7 @@
       }));
 
       try {
-        const res = await fetch("/api/studio/generate", {
+        const data = await safeFetchJson("/api/studio/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1262,7 +1279,6 @@
             top_patterns: topPatterns
           })
         });
-        const data = await res.json();
         statusEl.classList.add("hidden");
         if (data.error) {
           alert(data.error);
@@ -1277,11 +1293,10 @@
         syncTeleprompterText();
       } catch (err) {
         statusEl.classList.add("hidden");
-        alert(err);
+        alert(err.message || err);
       }
     }
 
-    // TELEPROMPTER CONTROLS
     function syncTeleprompterText() {
       const raw = document.getElementById("tpEditor").value;
       document.getElementById("tpContent").innerHTML = escapeHtml(raw).replace(/\n/g, "<br>");
@@ -1321,7 +1336,6 @@
       document.getElementById("tpContent").style.transform = checked ? "scaleX(-1)" : "none";
     }
 
-    // AUDIT FUNCTIONS
     async function runQuickAudit() {
       const t = I18N[currentLang];
       const dur = Number(document.getElementById("myDur").value || 25);
@@ -1358,7 +1372,7 @@
         const fbEl = document.getElementById("hookAiFeedback");
         fbEl.innerText = t.audit_spin;
         try {
-          const r = await fetch("/api/audit/hook", {
+          const d = await safeFetchJson("/api/audit/hook", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1368,7 +1382,6 @@
               lang_prompt: t.ai_prompt_lang
             })
           });
-          const d = await r.json();
           fbEl.innerHTML = `<div class="markdown-body bg-slate-950/70 p-3 rounded-xl border border-slate-800 mt-2">${marked.parse(d.feedback || d.error || "")}</div>`;
         } catch (e) {
           fbEl.innerText = "";
@@ -1395,8 +1408,7 @@
       formData.append("lang_prompt", t.ai_prompt_lang);
 
       try {
-        const res = await fetch("/api/audit/video", { method: "POST", body: formData });
-        const data = await res.json();
+        const data = await safeFetchJson("/api/audit/video", { method: "POST", body: formData });
         statusEl.classList.add("hidden");
         if (data.error) {
           alert(data.error);
@@ -1406,24 +1418,26 @@
         outEl.classList.remove("hidden");
       } catch (err) {
         statusEl.classList.add("hidden");
-        alert(err);
+        alert(err.message || err);
       }
     }
 
-    // LIVE SCANNER
     async function runLiveScan() {
       const t = I18N[currentLang];
       const query = document.getElementById("liveQueryInput").value.trim();
       if (!query) return;
 
+      const runBtn = document.getElementById("liveRunBtn");
       const statusBox = document.getElementById("liveStatusBox");
       const grid = document.getElementById("liveResultsGrid");
+      runBtn.disabled = true;
+      runBtn.classList.add("opacity-60");
       statusBox.innerText = t.live_spin;
       statusBox.classList.remove("hidden");
       grid.innerHTML = "";
 
       try {
-        const res = await fetch("/api/live-scan", {
+        const startData = await safeFetchJson("/api/live-scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1435,14 +1449,31 @@
             save_to_db: document.getElementById("liveSaveDb").checked
           })
         });
-        const data = await res.json();
-        if (data.error) {
-          statusBox.innerText = `⚠️ ${data.error}`;
+
+        if (startData.error) {
+          statusBox.innerText = `⚠️ ${startData.error}`;
           return;
         }
 
-        const results = data.results || [];
-        statusBox.innerText = `✅ ${results.length} video analiz edildi (${data.saved_count} yeni kayıt '${data.niche}' kategorisine eklendi).`;
+        const jobId = startData.job_id;
+        let finalJob = null;
+
+        while (true) {
+          await new Promise(r => setTimeout(r, 2500));
+          const job = await safeFetchJson(`/api/live-scan/${jobId}`);
+          if (job.status === "running") {
+            if (job.message) statusBox.innerText = job.message;
+          } else if (job.status === "error") {
+            statusBox.innerText = `⚠️ ${job.error}`;
+            return;
+          } else if (job.status === "done") {
+            finalJob = job;
+            break;
+          }
+        }
+
+        const results = finalJob.results || [];
+        statusBox.innerText = `✅ ${results.length} video analiz edildi (${finalJob.saved_count} yeni kayıt '${finalJob.niche}' kategorisine eklendi).`;
 
         grid.innerHTML = results.map(item => `
           <div class="glass-card rounded-2xl p-5 flex flex-col justify-between gap-3">
@@ -1470,15 +1501,17 @@
           </div>
         `).join("");
 
-        if (data.saved_count > 0) {
+        if (finalJob.saved_count > 0) {
           fetchData(true);
         }
       } catch (err) {
-        statusBox.innerText = `⚠️ ${err}`;
+        statusBox.innerText = `⚠️ ${err.message || err}`;
+      } finally {
+        runBtn.disabled = false;
+        runBtn.classList.remove("opacity-60");
       }
     }
 
-    // INIT
     applyTranslations();
     fetchData(true);
   </script>
