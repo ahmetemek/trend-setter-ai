@@ -28,7 +28,7 @@ app.add_middleware(
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-SCAN_JOBS: dict[str, dict] = {}
+JOBS: dict[str, dict] = {}
 
 
 def get_env(name: str, default: str = "") -> str:
@@ -52,6 +52,15 @@ class ViralBlueprint(BaseModel):
     first_3s_cuts: int = Field(description="İlk 3 saniyedeki tahmini kesme sayısı (1-4 arası)")
     montage_blueprint: list[str] = Field(description="Saniye saniye kurgu dökümü ['0-3 sn: ...', '3-10 sn: ...']")
     summary_text: str = Field(description="Videonun neden viral olduğunu açıklayan kısa strateji")
+
+
+class StudioBlueprint(BaseModel):
+    production_guide: str = Field(
+        description="Markdown formatted guide with 3 first-3-second hook variations and a second-by-second shot/cut table"
+    )
+    teleprompter_script: str = Field(
+        description="Only clean spoken voiceover lines separated by short paragraphs ready for a teleprompter, without brackets or stage directions"
+    )
 
 
 class StudioRequest(BaseModel):
@@ -79,7 +88,7 @@ class LiveScanRequest(BaseModel):
 
 
 def generate_safe_ai(client, contents, config=None):
-    models_to_try = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
+    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
     last_err = None
     for m in models_to_try:
         for _ in range(2):
@@ -89,9 +98,10 @@ def generate_safe_ai(client, contents, config=None):
                 return client.models.generate_content(model=m, contents=contents)
             except Exception as e:
                 last_err = e
-                if "404" in str(e):
+                err_str = str(e).lower()
+                if "404" in err_str or "not found" in err_str:
                     break
-                time.sleep(2)
+                time.sleep(1.5)
     raise last_err
 
 
@@ -239,15 +249,97 @@ def _scrape_live_targets(
     return normalized, raw_count
 
 
-def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: list[str], final_niche: str):
+def _studio_worker(job_id: str, req: StudioRequest):
     try:
-        SCAN_JOBS[job_id]["message"] = f"📡 {req.platform.upper()} üzerinden videolar çekiliyor (Apify)..."
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        tpl = req.template
+        if tpl:
+            ref_block = (
+                f"Adapt this exact proven viral template:\n"
+                f"- Reference Hook Type: {tpl.get('hook_type')}\n"
+                f"- Reference Style: {tpl.get('editing_style')}\n"
+                f"- Reference Pace: {tpl.get('avg_scene_duration')}s per cut, {tpl.get('first_3s_cuts')} cuts in first 3s\n"
+                f"- Reference Blueprint: {tpl.get('montage_blueprint')}\n"
+                f"- Why it went viral: {tpl.get('summary_text')}\n"
+            )
+        else:
+            patterns_str = "\n".join(
+                f"- Hook: {p.get('hook')} | Pace: {p.get('pace')}s | Strategy: {p.get('strategy')}"
+                for p in req.top_patterns[:4]
+            )
+            ref_block = f"Use our top breakout radar patterns:\n{patterns_str}\n"
+
+        studio_prompt = (
+            f"{ref_block}\n"
+            f"Creator Topic: '{req.topic}' | Target Length: {req.duration}.\n"
+            f"1) production_guide: Markdown formatted guide containing 3 scroll-stopping first-3-second hook variations "
+            f"(spoken + on-screen text) and a second-by-second camera angle / B-roll / cut table.\n"
+            f"2) teleprompter_script: Only clean spoken voiceover lines separated by short paragraphs ready to read aloud "
+            f"on a teleprompter (no stage directions or brackets).\n"
+            f"{req.lang_prompt}"
+        )
+
+        ai_resp = generate_safe_ai(
+            client,
+            studio_prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=StudioBlueprint,
+                temperature=0.4,
+            ),
+        )
+        parsed = json.loads(ai_resp.text)
+        JOBS[job_id] = {
+            "status": "done",
+            "production_guide": parsed.get("production_guide", ""),
+            "teleprompter_script": parsed.get("teleprompter_script", ""),
+        }
+    except Exception as e:
+        JOBS[job_id] = {"status": "error", "error": str(e)}
+
+
+def _video_audit_worker(
+    job_id: str, tmp_path: str, winning_pace: float, winning_first3: float, winning_hook: str, lang_prompt: str
+):
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        JOBS[job_id]["message"] = "🎥 Video Gemini'ye yükleniyor..."
+        g_file = client.files.upload(file=tmp_path)
+        while g_file.state.name == "PROCESSING":
+            time.sleep(1.5)
+            g_file = client.files.get(name=g_file.name)
+
+        JOBS[job_id]["message"] = "✂️ Kurgu hızı ve ilk 3 saniye kancası analiz ediliyor..."
+        audit_prompt = (
+            f"Act as an elite viral short-form video editor. Watch and audit this uploaded video. "
+            f"Compare its pacing directly against our winning niche competitors: "
+            f"avg scene duration = {winning_pace:.2f}s, first 3s cuts = {winning_first3:.1f}, top hook = '{winning_hook}'. "
+            f"Provide: 1) Estimated Cut Count & Avg Scene Duration vs Competitors, 2) Virality Score out of 100, "
+            f"3) First 3-second hook diagnostic, and 4) Exact timestamps to add cuts, zooms, or B-roll. "
+            f"{lang_prompt}"
+        )
+        audit_resp = generate_safe_ai(client, [g_file, audit_prompt])
+        try:
+            client.files.delete(name=g_file.name)
+        except Exception:
+            pass
+        JOBS[job_id] = {"status": "done", "report": audit_resp.text}
+    except Exception as e:
+        JOBS[job_id] = {"status": "error", "error": str(e)}
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def _live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: list[str], final_niche: str):
+    try:
+        JOBS[job_id]["message"] = f"📡 {req.platform.upper()} üzerinden videolar çekiliyor (Apify)..."
         apify = ApifyClient(APIFY_TOKEN)
         raw_videos, raw_count = _scrape_live_targets(
             apify, req.platform, req.search_type, parsed_targets, req.limit
         )
     except Exception as e:
-        SCAN_JOBS[job_id] = {"status": "error", "error": f"Apify hatası: {e}"}
+        JOBS[job_id] = {"status": "error", "error": f"Apify hatası: {e}"}
         return
 
     if not raw_videos:
@@ -256,7 +348,7 @@ def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: lis
             if raw_count == 0
             else f"Apify {raw_count} gönderi çekti ancak video/Reels bulunamadı."
         )
-        SCAN_JOBS[job_id] = {"status": "error", "error": msg}
+        JOBS[job_id] = {"status": "error", "error": msg}
         return
 
     client = genai.Client(api_key=GEMINI_API_KEY)
@@ -273,7 +365,7 @@ def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: lis
     total_vids = len(raw_videos)
 
     for idx, v in enumerate(raw_videos):
-        SCAN_JOBS[job_id]["message"] = f"🎬 Video {idx+1}/{total_vids} analiz ediliyor: {v['title'][:45]}..."
+        JOBS[job_id]["message"] = f"🎬 Video {idx+1}/{total_vids} analiz ediliyor: {v['title'][:45]}..."
         contents = []
         if v.get("cover_url"):
             try:
@@ -329,11 +421,11 @@ def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: lis
                     existing_titles.add(title_key)
                     saved_count += 1
 
-            time.sleep(1.0)
+            time.sleep(0.8)
         except Exception:
             continue
 
-    SCAN_JOBS[job_id] = {
+    JOBS[job_id] = {
         "status": "done",
         "results": results,
         "saved_count": saved_count,
@@ -344,6 +436,14 @@ def _run_live_scan_worker(job_id: str, req: LiveScanRequest, parsed_targets: lis
 @app.get("/")
 def serve_home():
     return FileResponse("static/index.html")
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        return JSONResponse({"status": "error", "error": "İşlem oturumu bulunamadı."}, status_code=404)
+    return job
 
 
 @app.get("/api/data")
@@ -366,61 +466,13 @@ def get_trend_data():
 
 
 @app.post("/api/studio/generate")
-def generate_studio_script(req: StudioRequest):
+def start_studio_script(req: StudioRequest):
     if not GEMINI_API_KEY:
         return JSONResponse({"error": "GEMINI_API_KEY eksik."}, status_code=500)
-
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    tpl = req.template
-    if tpl:
-        ref_block = (
-            f"Adapt this exact proven viral template:\n"
-            f"- Reference Hook Type: {tpl.get('hook_type')}\n"
-            f"- Reference Style: {tpl.get('editing_style')}\n"
-            f"- Reference Pace: {tpl.get('avg_scene_duration')}s per cut, {tpl.get('first_3s_cuts')} cuts in first 3s\n"
-            f"- Reference Blueprint: {tpl.get('montage_blueprint')}\n"
-            f"- Why it went viral: {tpl.get('summary_text')}\n"
-        )
-    else:
-        patterns_str = "\n".join(
-            f"- Hook: {p.get('hook')} | Pace: {p.get('pace')}s | Strategy: {p.get('strategy')}"
-            for p in req.top_patterns[:4]
-        )
-        ref_block = f"Use our top breakout radar patterns:\n{patterns_str}\n"
-
-    studio_prompt = (
-        f"{ref_block}\n"
-        f"Creator Topic: '{req.topic}' | Target Length: {req.duration}.\n"
-        f"Return a clean JSON object with two keys:\n"
-        f"1) 'production_guide': Markdown formatted guide containing: "
-        f"3 scroll-stopping first-3-second hook variations (spoken + on-screen text), "
-        f"and a second-by-second camera angle / B-roll / cut table.\n"
-        f"2) 'teleprompter_script': Only the clean spoken voiceover lines separated by short paragraphs "
-        f"ready to be read aloud on a teleprompter (no stage directions or brackets).\n"
-        f"{req.lang_prompt}"
-    )
-
-    try:
-        ai_resp = generate_safe_ai(client, studio_prompt)
-        raw_txt = ai_resp.text.strip()
-        if raw_txt.startswith("```"):
-            raw_txt = raw_txt.split("```")[1]
-            if raw_txt.startswith("json"):
-                raw_txt = raw_txt[4:]
-        parsed = json.loads(raw_txt.strip())
-        return {
-            "production_guide": parsed.get("production_guide", ""),
-            "teleprompter_script": parsed.get("teleprompter_script", ""),
-        }
-    except Exception:
-        try:
-            fallback = generate_safe_ai(
-                client,
-                f"Write a viral short-form script and second-by-second shot plan for '{req.topic}' ({req.duration}). {req.lang_prompt}",
-            )
-            return {"production_guide": fallback.text, "teleprompter_script": fallback.text}
-        except Exception as e:
-            return JSONResponse({"error": str(e)}, status_code=503)
+    job_id = str(uuid.uuid4())
+    JOBS[job_id] = {"status": "running"}
+    threading.Thread(target=_studio_worker, args=(job_id, req), daemon=True).start()
+    return {"job_id": job_id, "status": "running"}
 
 
 @app.post("/api/audit/hook")
@@ -442,7 +494,7 @@ def audit_hook(req: HookAuditRequest):
 
 
 @app.post("/api/audit/video")
-async def audit_video(
+async def start_video_audit(
     file: UploadFile = File(...),
     winning_pace: float = Form(2.5),
     winning_first3: float = Form(2.0),
@@ -458,32 +510,14 @@ async def audit_video(
         tmp.write(content)
         tmp_path = tmp.name
 
-    try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        g_file = client.files.upload(file=tmp_path)
-        while g_file.state.name == "PROCESSING":
-            time.sleep(1)
-            g_file = client.files.get(name=g_file.name)
-
-        audit_prompt = (
-            f"Act as an elite viral short-form video editor. Watch and audit this uploaded video. "
-            f"Compare its pacing directly against our winning niche competitors: "
-            f"avg scene duration = {winning_pace:.2f}s, first 3s cuts = {winning_first3:.1f}, top hook = '{winning_hook}'. "
-            f"Provide: 1) Estimated Cut Count & Avg Scene Duration vs Competitors, 2) Virality Score out of 100, "
-            f"3) First 3-second hook diagnostic, and 4) Exact timestamps to add cuts, zooms, or B-roll. "
-            f"{lang_prompt}"
-        )
-        audit_resp = generate_safe_ai(client, [g_file, audit_prompt])
-        try:
-            client.files.delete(name=g_file.name)
-        except Exception:
-            pass
-        return {"report": audit_resp.text}
-    except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=503)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    job_id = str(uuid.uuid4())
+    JOBS[job_id] = {"status": "running", "message": "🎥 Video işleniyor..."}
+    threading.Thread(
+        target=_video_audit_worker,
+        args=(job_id, tmp_path, winning_pace, winning_first3, winning_hook, lang_prompt),
+        daemon=True,
+    ).start()
+    return {"job_id": job_id, "status": "running"}
 
 
 @app.post("/api/live-scan")
@@ -501,21 +535,10 @@ def start_live_scan(req: LiveScanRequest):
     final_niche = req.niche_label.strip() or auto_category
 
     job_id = str(uuid.uuid4())
-    SCAN_JOBS[job_id] = {"status": "running", "message": "📡 Canlı tarama başlatılıyor..."}
-
-    worker = threading.Thread(
-        target=_run_live_scan_worker,
+    JOBS[job_id] = {"status": "running", "message": "📡 Canlı tarama başlatılıyor..."}
+    threading.Thread(
+        target=_live_scan_worker,
         args=(job_id, req, parsed_targets, final_niche),
         daemon=True,
-    )
-    worker.start()
-
+    ).start()
     return {"job_id": job_id, "status": "running"}
-
-
-@app.get("/api/live-scan/{job_id}")
-def get_live_scan_status(job_id: str):
-    job = SCAN_JOBS.get(job_id)
-    if not job:
-        return JSONResponse({"status": "error", "error": "Tarama oturumu bulunamadı."}, status_code=404)
-    return job
